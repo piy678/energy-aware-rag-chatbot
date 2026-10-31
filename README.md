@@ -46,9 +46,6 @@ PlantUML files can be rendered at [plantuml.com](https://www.plantuml.com/plantu
 - **ADR-005:** where the permission check runs (database lookup or a separate Access and Policy service).
 - **ADR-009:** which low-carbon cloud region to use, and the carbon-intensity source.
 
-## Getting started
-
-<!-- Add setup instructions here once the implementation exists, e.g. prerequisites, installation, configuration and how to run the services. -->
 
 ## Status
 
