@@ -1,0 +1,63 @@
+@startuml rag_cache_sequence_v3
+title AI Assistant with Caching for Energy-Aware RAG Answers - Sequence with security check
+
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "User (browser)" as User
+participant "Frontend\n(web app)" as FE
+participant "QA service\n(backend API)" as QA
+participant "Upload service" as Upload
+queue "Message queue" as MQ
+participant "Document worker" as Worker
+database "Redis cache" as Redis
+database "Database" as DB
+participant "Hosted AI models\n(embedding + LLM)" as AI
+participant "Time service" as Time
+
+== 1. Document upload and indexing (asynchronous) ==
+
+User -> FE : Upload document
+FE -> Upload : POST /documents (auth token)
+Upload -> DB : Save document metadata
+Upload -> MQ : Publish document.uploaded
+MQ -> Worker : Deliver message (async)
+Worker -> AI : Embed document chunks
+Worker -> DB : Store chunks and vectors
+Worker --> MQ : Ack
+
+== 2. Question with cache miss (security check, then AI call) ==
+
+User -> FE : Ask question (auth token, user role)
+FE -> QA : POST /ask (includes user ID and role)
+QA -[#E377C2]> DB : Validate permissions (UserID, DocumentID)
+DB -[#2CA02C,dotted]-> QA : Allowed or denied (document IDs)
+QA -> Redis : GET answer (question hash, allowed scope)
+Redis --> QA : Cache miss
+QA -> AI : Embed question
+QA -> DB : Vector search top-k chunks (allowed documents only)
+DB --> QA : Relevant chunks
+QA -> AI : Generate answer from chunks
+AI --> QA : Answer
+QA -> Redis : SET answer with TTL (scope)
+QA --> FE : Answer and sources
+FE --> User : Show answer and sources
+
+== 3. Question with cache hit (security check, no AI call, energy saved) ==
+
+User -> FE : Ask question (auth token, user role)
+FE -> QA : POST /ask (includes user ID and role)
+QA -[#E377C2]> DB : Validate permissions (UserID, DocumentID)
+DB -[#2CA02C,dotted]-> QA : Allowed or denied (document IDs)
+QA -> Redis : GET answer (question hash, allowed scope)
+Redis --> QA : Hit: stored answer
+QA --> FE : Answer and sources (no AI call)
+FE --> User : Show answer and sources
+
+== 4. Time service keeps cache fresh ==
+
+Time -> DB : Find expired or changed documents
+Time -> Redis : Delete expired or invalidated answers
+
+@enduml
