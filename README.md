@@ -1,52 +1,95 @@
 # AI Assistant with Caching for Energy-Aware RAG Answers
 
-An AI assistant that answers employee questions from company documents using retrieval-augmented generation (RAG). Answers are cached, so repeated questions do not trigger another call to the language model. This saves energy, cost and response time.
+> Ask once, answer many times, and do it with less energy.
+
+This project is built around one real-life problem: a marketing team that asks the same questions about campaigns, claims and brand rules over and over, and every answer costs a large language model call. Our assistant answers from the company's own documents, reuses approved answers, respects who may read what, and uses a smaller model when the electricity grid is dirty.
 
 **Team:** Chantal Peter, Pinar Yalcin
 
-## Key ideas
+## The case: the marketing team of a mid-sized retailer
 
-- **Answers from documents:** the assistant searches the uploaded documents and generates an answer with sources.
-- **Caching:** answers are stored in Redis with a time-to-live (TTL). A cache hit returns the stored answer without calling the language model.
-- **Security first:** every question is checked against the user's permissions before the cache is read or the model is called. Users only get answers built from documents they may read.
-- **Energy awareness:** the system runs in a low-carbon cloud region (to be selected by the team).
+The company is fictional, but the situation is typical. Sixty people in marketing work on campaigns across Germany, Austria and the US. Before a campaign launches, the same questions come up dozens of times a week:
+
+| Who asks | Question | What the assistant does | Why it matters |
+|---|---|---|---|
+| Marketing specialist, Berlin | "Which claims are approved for the spring campaign in Germany?" | Answers from approved documents. Cached for 48 hours. | Twelve colleagues ask the same thing. Only the first answer needs a model call. |
+| Content writer, Vienna | "What tone does the brand guide require for social posts?" | Answers from the global brand guide. Cached for 7 days (proposed). | Stable content, reused for a week. |
+| Campaign manager | "What is the tagline of the unreleased summer campaign?" | Answers, but never caches the result. Only campaign managers may read these documents. | Unreleased content must not leak or stay in a cache. |
+| Marketing specialist, Vienna | "What is the EU price for product X?" | Uses only EU documents. A US price sheet is never used for an EU answer. | Data must stay in its region. |
+| Anyone, weekday afternoon | Any question, while the grid is dirty | Uses a lighter model and a shorter answer limit. Cache rules stay the same. | Less energy per answer when the electricity is dirtiest. |
+
+## The idea in one question
+
+**How much energy can reusing answers save, without breaking access rules?**
+
+We test this with three measurements:
+
+1. **Cache hit rate:** how many questions are answered without a model call.
+2. **CO₂ per answer:** estimated from the model tier and the carbon-intensity signal, and measured inside the containers with CodeCarbon.
+3. **Baseline comparison:** the same question set run without the cache, to show the difference.
+
+Quality matters as much as savings. Answers from the lighter model are checked against answers from the full model.
+
+## How it works
+
+1. An employee asks a question.
+2. The system checks the employee's permissions for the candidate documents.
+3. It looks up a cached answer with a key built from the normalised question, the document version and the permitted scope.
+4. A valid hit returns the stored answer with its sources.
+5. Otherwise the system retrieves passages the employee may read, checks which regions are allowed, chooses the model tier for the current carbon intensity, generates the answer, and caches it if the content type allows.
 
 ## Architecture
 
-The backend is split into four services:
+The backend is split into five services:
 
 | Component | Responsibility |
 |---|---|
-| Frontend (web app) | Upload documents, ask questions, show answers and sources |
-| QA service | Permission check, cache lookup, vector search, answer generation |
-| Upload service | Receives documents and publishes a `document.uploaded` message |
+| Frontend (web app) | Upload documents, ask questions, show answers, sources and processing status |
+| QA service | Authentication, permission check, cache lookup, answer generation, model tier selection |
+| Access & Policy service | Decides who may read which document and who may upload (ADR-005) |
+| Upload service | Receives documents and access rules, publishes a `document.uploaded` message |
 | Document worker | Creates embeddings and stores chunks and vectors |
-| Time service | Removes expired or outdated cache entries |
+| Time service | Removes expired or outdated cache entries (ADR-006) |
 
-Supporting infrastructure: a message queue, Redis (answer cache), a database (documents, chunks, vectors), and hosted language-model and embedding APIs. Services are packaged in Docker containers and deployed with Kubernetes.
+Supporting infrastructure: a message queue, Redis (answer cache), a database (documents, access rules, chunks, vectors), hosted language-model and embedding APIs, and a simulated carbon-intensity signal. Services run in Docker containers on Kubernetes. Prometheus collects metrics; CodeCarbon measures container energy (ADR-012).
 
-## Repository contents
+## Use cases
+
+| ID | Use case | Relationship |
+|---|---|---|
+| UC1 | Answer a Question Using Authorized Company Documents | Extended by Generate Answer Using RAG; includes Verify Permitted Regions |
+| UC2 | Process and Index Company Documents | Includes Manage Document Access Permissions; extended by Update Document |
+| UC3 | Adapt AI Workloads to Carbon Intensity | Included by Generate Answer Using RAG; includes Verify Permitted Regions |
+
+Full descriptions: `use_case_descriptions_v2.docx`.
+
+## Decisions
+
+All architecture decisions (ADR-001 to ADR-013) are in `architecture_v2.docx`, chapter 4. The most important for the marketing case:
+
+- **ADR-004:** permission check before the cache is read.
+- **ADR-009:** one fixed low-carbon region, no moving of requests between regions.
+- **ADR-010:** carbon adaptation changes the model tier, not the cache lifetime.
+- **ADR-011:** cache lifetime per content type; unreleased and HR content is never cached.
+
+## Open questions
+
+- **ADR-005:** where the permission check runs. Recommended: Access & Policy service.
+- **ADR-009:** which low-carbon region and which carbon-intensity source.
+- **Update Document:** extends UC2 (specification) or is included in it.
+- **Manage Document Access Permissions:** part of UC2 or part of the upload.
+- **Naming:** align team definition with specification names.
+
+## Repository
 
 | Path | Content |
 |---|---|
-| `architecture_decisions.md` / `.pdf` | Architecture Decision Records (ADR-001 to ADR-009) |
-| `AI_Assistant_Architecture_and_Use_Cases.docx` | Architecture, use cases, relationships, non-functional and functional requirements |
+| `architecture.docx` | Architecture document |
+| `use_case_descriptions.docx` | Use case descriptions |
 | `diagrams/` | Sequence, component and use case diagrams (draw.io and PlantUML) |
 
-## Diagrams
-
-- **Sequence diagram:** `rag_cache_sequence_v3.puml`. Upload, cache miss, cache hit and cache maintenance, including the permission check.
-- **Component diagram:** `rag_chatbot_component_diagram.puml`.
-- **Use cases:** `uc1_retrieve_from_cache.puml` (answer from cache) and `uc2_answer_with_rag.puml` (answer with the language model). UC2 extends UC1.
-
-PlantUML files can be rendered at [plantuml.com](https://www.plantuml.com/plantuml) or with a PlantUML extension in VS Code.
-
-## Open decisions
-
-- **ADR-005:** where the permission check runs (database lookup or a separate Access and Policy service).
-- **ADR-009:** which low-carbon cloud region to use, and the carbon-intensity source.
-
+Diagrams are being updated to version 2. PlantUML files render at [plantuml.com](https://www.plantuml.com/plantuml) or with a PlantUML extension in VS Code.
 
 ## Status
 
-Design phase. The architecture decisions are proposed and not yet accepted by the team.
+Design phase. The architecture decisions are proposals until the team accepts them. The marketing scenario is the reference case for demos and evaluation.
