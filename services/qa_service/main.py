@@ -1,9 +1,13 @@
+import os
 import re
+import time
 
 import redis
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from services.carbon_controller.signal import read_signal
+from services.carbon_controller.tier import TIER_SETTINGS, choose_tier
 from services.qa_service import cache
 from shared import policy
 
@@ -34,6 +38,13 @@ def current_version(doc_id):
     return DOC_VERSIONS.get(doc_id, 1)
 
 
+def current_intensity(region):
+    """Carbon intensity of the region from the simulated signal, or None if unavailable."""
+    path = os.getenv("CARBON_SIGNAL_FILE", "carbon_signal.json")
+    values = read_signal(path, time.time())
+    return None if values is None else values.get(region)
+
+
 def is_time_sensitive(question):
     return bool(set(re.findall(r"\w+", question.casefold())) & TIME_SENSITIVE_WORDS)
 
@@ -47,8 +58,9 @@ def stub_retrieve(question, authorized):
     return sorted({d for d in matched if d in authorized})
 
 
-def stub_generate(question, sources):
-    return "(stub answer) Based on: " + ", ".join(sources)
+def stub_generate(question, sources, tier):
+    model = TIER_SETTINGS[tier]["model"]
+    return f"(stub answer, {tier} model: {model}) Based on: " + ", ".join(sources)
 
 
 def safe_get(region, key):
@@ -121,12 +133,14 @@ def ask(request: Question, x_demo_user: str = Header(...)):
             "region": region,
         }
 
-    answer = stub_generate(request.question, sources)
+    # Carbon adaptation changes the model tier, never the cache lifetime (ADR-010).
+    tier = choose_tier(current_intensity(region))
+    answer = stub_generate(request.question, sources, tier)
     ttl = 0 if bypass else policy.cache_ttl_seconds(sources)
     stored = False
     if ttl > 0:
         versions = {d: current_version(d) for d in sources}
-        stored = safe_store(region, key, answer, sources, versions, ttl, "standard")
+        stored = safe_store(region, key, answer, sources, versions, ttl, tier)
     return {
         "answer": answer,
         "sources": sources,
@@ -134,4 +148,5 @@ def ask(request: Question, x_demo_user: str = Header(...)):
         "stored": stored,
         "ttl_seconds": ttl,
         "region": region,
+        "tier": tier,
     }

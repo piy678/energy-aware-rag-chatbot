@@ -1,3 +1,4 @@
+from shared import policy
 import uuid
 
 from fastapi.testclient import TestClient
@@ -68,3 +69,22 @@ def test_us_user_uses_us_region_and_documents():
 
 def test_unknown_user_is_rejected():
     assert ask("mallory", "campaign").status_code == 401
+
+def test_dirty_grid_uses_light_tier_but_same_cache_lifetime(monkeypatch):
+    monkeypatch.setattr(main, "current_intensity", lambda region: 450)
+    result = ask("ben", fresh("What is the campaign plan")).json()
+    assert result["tier"] == "light"
+    assert result["ttl_seconds"] == policy.cache_ttl_seconds(["campaign-eu"])
+
+
+def test_missing_signal_uses_standard_tier(monkeypatch):
+    monkeypatch.setattr(main, "current_intensity", lambda region: None)
+    assert ask("ben", fresh("What is the campaign plan")).json()["tier"] == "standard"
+
+
+def test_cached_answer_keeps_its_tier(monkeypatch):
+    monkeypatch.setattr(main, "current_intensity", lambda region: 450)
+    q = fresh("What is the campaign plan")
+    ask("ben", q)
+    second = ask("ben", q).json()
+    assert second["cached"] is True and second["tier"] == "light"
