@@ -37,7 +37,7 @@ def cache_key(question, scope_fingerprint, policy_revision, corpus_revision, reg
     return "answer:" + hashlib.sha256(json.dumps(payload).encode()).hexdigest()
 
 
-def store_answer(region, key, answer, sources, source_versions, ttl_seconds):
+def store_answer(region, key, answer, sources, source_versions, ttl_seconds, tier=None):
     """Store an answer. A TTL of 0 means 'never cache' (for example HR data)."""
     if ttl_seconds <= 0:
         return False
@@ -45,6 +45,7 @@ def store_answer(region, key, answer, sources, source_versions, ttl_seconds):
         "answer": answer,
         "sources": sources,
         "source_versions": source_versions,
+        "tier": tier,
         "created_at": time.time(),
     }
     get_client(region).setex(key, ttl_seconds, json.dumps(record))
