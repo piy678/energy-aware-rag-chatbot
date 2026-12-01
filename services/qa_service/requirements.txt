@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+pydantic
+redis
+sentence-transformers
+prometheus-client
+httpx
+psycopg[binary]

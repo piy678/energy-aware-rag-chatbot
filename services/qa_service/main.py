@@ -4,17 +4,21 @@ import time
 
 import redis
 from fastapi import FastAPI, Header, HTTPException
+from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
 from services.carbon_controller.signal import read_signal
 from services.carbon_controller.tier import TIER_SETTINGS, choose_tier
-from services.qa_service import cache
+from services.qa_service import cache, metrics
 from shared import policy
 
 app = FastAPI(title="QA Service")
+app.mount("/metrics", make_asgi_app())  # scraped by Prometheus
 
 CORPUS_REVISION = "c1"  # later: taken from the document database
 TIME_SENSITIVE_WORDS = {"weather", "time", "today", "now", "latest"}
+# Demo only: shortens cache lifetimes so expiry can be shown live. 0 = off.
+DEMO_TTL_SECONDS = int(os.getenv("DEMO_TTL_SECONDS", "0"))
 
 # Demo only: stands in for embedding search + pgvector until the database is connected.
 KEYWORD_DOCS = {
@@ -28,6 +32,8 @@ KEYWORD_DOCS = {
     "unreleased": ["unreleased-product-us"],
 }
 DOC_VERSIONS = {}  # demo: document id -> current version (default 1)
+
+DENIAL = "I cannot answer this from documents you are allowed to read."
 
 
 class Question(BaseModel):
@@ -43,6 +49,14 @@ def current_intensity(region):
     path = os.getenv("CARBON_SIGNAL_FILE", "carbon_signal.json")
     values = read_signal(path, time.time())
     return None if values is None else values.get(region)
+
+
+def effective_ttl(sources):
+    """Policy TTL, optionally shortened for demos. Never raises it, never makes 0 cacheable."""
+    ttl = policy.cache_ttl_seconds(sources)
+    if ttl > 0 and DEMO_TTL_SECONDS > 0:
+        return min(ttl, DEMO_TTL_SECONDS)
+    return ttl
 
 
 def is_time_sensitive(question):
@@ -92,13 +106,21 @@ def health():
 # x-demo-user is a labelled DEMO identity, not real authentication.
 @app.post("/ask")
 def ask(request: Question, x_demo_user: str = Header(...)):
+    started = time.perf_counter()
+
+    def observe(cached):
+        metrics.ANSWER_LATENCY.labels(cached=str(cached).lower()).observe(
+            time.perf_counter() - started)
+
     try:
         user = policy.get_user(x_demo_user)
     except policy.UnknownUser:
+        metrics.REQUEST_ERRORS.labels(status="401").inc()
         raise HTTPException(status_code=401, detail="Unknown demo user")
 
     regions = policy.allowed_regions(x_demo_user)
     if not regions:
+        metrics.REQUEST_ERRORS.labels(status="403").inc()
         raise HTTPException(status_code=403, detail="No region is allowed for this user")
     region = user["region"] if user["region"] in regions else regions[0]
 
@@ -111,10 +133,18 @@ def ask(request: Question, x_demo_user: str = Header(...)):
         region,
     )
     bypass = is_time_sensitive(request.question)
+    intensity = current_intensity(region)
 
-    if not bypass:
+    if bypass:
+        metrics.CACHE_REQUESTS.labels(result="bypass", region=region).inc()
+    else:
         entry = safe_get(region, key)
         if entry and entry_is_valid(x_demo_user, entry):
+            metrics.CACHE_REQUESTS.labels(result="hit", region=region).inc()
+            saved = metrics.co2_grams("standard", intensity)
+            if saved is not None:
+                metrics.CO2_SAVED_GRAMS.inc(saved)
+            observe(True)
             return {
                 "answer": entry["answer"],
                 "sources": entry["sources"],
@@ -122,25 +152,39 @@ def ask(request: Question, x_demo_user: str = Header(...)):
                 "region": region,
                 "tier": entry.get("tier"),
             }
-        # no entry, or an invalid one: fall through to generation
+        result = "invalid" if entry else "miss"
+        metrics.CACHE_REQUESTS.labels(result=result, region=region).inc()
 
     sources = stub_retrieve(request.question, authorized)
     if not sources:
-        return {
-            "answer": "I cannot answer this from documents you are allowed to read.",
-            "sources": [],
-            "cached": False,
-            "region": region,
-        }
+        observe(False)
+        return {"answer": DENIAL, "sources": [], "cached": False, "region": region}
+
+    versions = {d: current_version(d) for d in sources}  # versions the answer is based on
 
     # Carbon adaptation changes the model tier, never the cache lifetime (ADR-010).
-    tier = choose_tier(current_intensity(region))
+    tier = choose_tier(intensity)
     answer = stub_generate(request.question, sources, tier)
-    ttl = 0 if bypass else policy.cache_ttl_seconds(sources)
+    metrics.LLM_CALLS.labels(tier=tier).inc()
+    spent = metrics.co2_grams(tier, intensity)
+    if spent is not None:
+        metrics.CO2_GRAMS.labels(tier=tier).inc(spent)
+
+    # Recheck after generation: permissions or documents may have changed meanwhile.
+    if not policy.can_access(x_demo_user, sources):
+        observe(False)
+        return {"answer": DENIAL, "sources": [], "cached": False, "region": region}
+    if any(current_version(d) != v for d, v in versions.items()):
+        metrics.REQUEST_ERRORS.labels(status="409").inc()
+        raise HTTPException(
+            status_code=409,
+            detail="Documents changed during generation. Nothing was stored, please retry.")
+
+    ttl = 0 if bypass else effective_ttl(sources)
     stored = False
     if ttl > 0:
-        versions = {d: current_version(d) for d in sources}
         stored = safe_store(region, key, answer, sources, versions, ttl, tier)
+    observe(False)
     return {
         "answer": answer,
         "sources": sources,

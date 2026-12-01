@@ -1,3 +1,4 @@
+import time
 from shared import policy
 import uuid
 
@@ -88,3 +89,62 @@ def test_cached_answer_keeps_its_tier(monkeypatch):
     ask("ben", q)
     second = ask("ben", q).json()
     assert second["cached"] is True and second["tier"] == "light"
+
+def test_answer_expires_after_ttl_and_is_generated_again(monkeypatch):
+    monkeypatch.setattr(main, "DEMO_TTL_SECONDS", 2)
+    q = fresh("What is the campaign plan")
+    first = ask("ben", q).json()
+    assert first["stored"] is True and first["ttl_seconds"] == 2
+    assert ask("ben", q).json()["cached"] is True
+    time.sleep(3)
+    assert ask("ben", q).json()["cached"] is False
+
+
+def test_demo_ttl_never_makes_hr_content_cacheable(monkeypatch):
+    monkeypatch.setattr(main, "DEMO_TTL_SECONDS", 5)
+    result = ask("anna", fresh("What are the salaries")).json()
+    assert result["stored"] is False and result["ttl_seconds"] == 0
+
+
+def test_revoked_permission_blocks_a_previously_cached_answer(monkeypatch):
+    q = fresh("What is the campaign plan")
+    ask("ben", q)
+    assert ask("ben", q).json()["cached"] is True
+    monkeypatch.setattr(main.policy, "can_access", lambda user_id, doc_ids: False)
+    result = ask("ben", q).json()
+    assert result["cached"] is False
+    assert result["sources"] == []
+
+
+def test_document_changed_during_generation_is_not_returned_or_cached(monkeypatch):
+    monkeypatch.setitem(main.DOC_VERSIONS, "campaign-eu", 1)  # restored after the test
+    original = main.stub_generate
+
+    def generate_and_change(question, sources, tier):
+        main.DOC_VERSIONS["campaign-eu"] = 2
+        return original(question, sources, tier)
+
+    monkeypatch.setattr(main, "stub_generate", generate_and_change)
+    q = fresh("What is the campaign plan")
+    assert ask("ben", q).status_code == 409
+    key = main.cache.cache_key(q, main.policy.scope_fingerprint("ben"),
+                               main.policy.POLICY_REVISION, main.CORPUS_REVISION, "EU")
+    assert main.cache.get_answer("EU", key) is None
+
+
+def test_no_permitted_region_means_no_cache_access(monkeypatch):
+    def forbidden(region, key):
+        raise AssertionError("cache must not be read without an allowed region")
+
+    monkeypatch.setattr(main.policy, "allowed_regions", lambda user_id: [])
+    monkeypatch.setattr(main, "safe_get", forbidden)
+    assert ask("ben", fresh("What is the campaign plan")).status_code == 403
+
+
+def test_unrelated_question_writes_nothing_to_the_cache():
+    q = fresh("Tell me about bananas")
+    result = ask("ben", q).json()
+    assert result["sources"] == [] and result["cached"] is False
+    key = main.cache.cache_key(q, main.policy.scope_fingerprint("ben"),
+                               main.policy.POLICY_REVISION, main.CORPUS_REVISION, "EU")
+    assert main.cache.get_answer("EU", key) is None
