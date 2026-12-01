@@ -6,10 +6,9 @@ import redis
 from fastapi import FastAPI, Header, HTTPException
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
-
 from services.carbon_controller.signal import read_signal
 from services.carbon_controller.tier import TIER_SETTINGS, choose_tier
-from services.qa_service import cache, metrics
+from services.qa_service import cache, llm, metrics
 from shared import policy
 
 app = FastAPI(title="QA Service")
@@ -75,6 +74,27 @@ def stub_retrieve(question, authorized):
 def stub_generate(question, sources, tier):
     model = TIER_SETTINGS[tier]["model"]
     return f"(stub answer, {tier} model: {model}) Based on: " + ", ".join(sources)
+
+# Synthetic demo passages, used until real chunks come from the database.
+DEMO_PASSAGES = {
+    "campaign-eu": "Spring campaign (EU): the approved claims are 'made with 100% recycled "
+                   "packaging' and 'free delivery from 30 euro'. Launch date: 15 March.",
+    "pricing-global": "Global pricing rules: discounts above 20 percent need manager approval.",
+    "sales-training-eu": "Sales training (EU): new staff finish the onboarding course within two weeks.",
+    "sales-training-us": "Sales training (US): new staff finish the onboarding course within three weeks.",
+    "company-policy": "Company policy: expense reports are due within 30 days.",
+    "hr-salaries-eu": "Synthetic salary bands: junior 40-50k euro, senior 70-90k euro.",
+    "unreleased-product-us": "The unreleased summer product has the synthetic codename 'Sunrise'.",
+}
+
+
+def generate_answer(question, sources, tier):
+    """Real answer through Ollama when USE_OLLAMA=1, otherwise the stub."""
+    if os.getenv("USE_OLLAMA") != "1":
+        return stub_generate(question, sources, tier)
+    passages = [DEMO_PASSAGES.get(d, "") for d in sources]  # later: chunks from the database
+    settings = TIER_SETTINGS[tier]
+    return llm.generate(question, passages, settings["model"], settings["max_tokens"])
 
 
 def safe_get(region, key):
@@ -164,7 +184,13 @@ def ask(request: Question, x_demo_user: str = Header(...)):
 
     # Carbon adaptation changes the model tier, never the cache lifetime (ADR-010).
     tier = choose_tier(intensity)
-    answer = stub_generate(request.question, sources, tier)
+    try:
+        answer = generate_answer(request.question, sources, tier)
+    except llm.LLMError:
+        metrics.REQUEST_ERRORS.labels(status="502").inc()
+        raise HTTPException(
+            status_code=502,
+            detail="The language model is not available. Nothing was stored.")
     metrics.LLM_CALLS.labels(tier=tier).inc()
     spent = metrics.co2_grams(tier, intensity)
     if spent is not None:

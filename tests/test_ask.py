@@ -148,3 +148,14 @@ def test_unrelated_question_writes_nothing_to_the_cache():
     key = main.cache.cache_key(q, main.policy.scope_fingerprint("ben"),
                                main.policy.POLICY_REVISION, main.CORPUS_REVISION, "EU")
     assert main.cache.get_answer("EU", key) is None
+
+def test_llm_failure_returns_explicit_error_and_writes_nothing(monkeypatch):
+    def broken(question, sources, tier):
+        raise main.llm.LLMError("down")
+
+    monkeypatch.setattr(main, "generate_answer", broken)
+    q = fresh("What is the campaign plan")
+    assert ask("ben", q).status_code == 502
+    key = main.cache.cache_key(q, main.policy.scope_fingerprint("ben"),
+                               main.policy.POLICY_REVISION, main.CORPUS_REVISION, "EU")
+    assert main.cache.get_answer("EU", key) is None
