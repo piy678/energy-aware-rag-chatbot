@@ -1,0 +1,42 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-minikube
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check minikube
+        run: |
+          minikube status
+          kubectl cluster-info
+
+      - name: Build images inside minikube
+        run: |
+          minikube image build -t rag-upload:${{ github.sha }} -f services/upload_service/Dockerfile .
+          minikube image build -t rag-worker:${{ github.sha }} -f services/document_worker/Dockerfile .
+
+      - name: Apply manifests
+        run: kubectl apply -f k8s/
+
+      - name: Set new image tags
+        run: |
+          kubectl set image deployment/upload-service upload-service=rag-upload:${{ github.sha }}
+          kubectl set image deployment/document-worker document-worker=rag-worker:${{ github.sha }}
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/upload-service --timeout=180s
+          kubectl rollout status deployment/document-worker --timeout=180s
