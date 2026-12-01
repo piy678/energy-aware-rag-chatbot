@@ -3,7 +3,7 @@ import pika
 import json
 
 
-def publish_document(document_id):
+def publish_document(document_id, version, region):
     credentials = pika.PlainCredentials(
         os.environ["RABBITMQ_USER"],
         os.environ["RABBITMQ_PASSWORD"]
@@ -31,7 +31,9 @@ def publish_document(document_id):
             exchange="",
             routing_key="document_processing",
             body=json.dumps({
-                "document_id": str(document_id)
+                "document_id": str(document_id),
+                "version": version,
+                "region": region,
             }),
             properties=pika.BasicProperties(
                 delivery_mode=2
