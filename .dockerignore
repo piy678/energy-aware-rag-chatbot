@@ -1,0 +1,4 @@
+.git
+.venv
+**/__pycache__
+services/document_worker/test_worker.py
