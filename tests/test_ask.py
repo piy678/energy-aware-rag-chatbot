@@ -1,3 +1,4 @@
+import psycopg
 import time
 from shared import policy
 import uuid
@@ -159,3 +160,55 @@ def test_llm_failure_returns_explicit_error_and_writes_nothing(monkeypatch):
     key = main.cache.cache_key(q, main.policy.scope_fingerprint("ben"),
                                main.policy.POLICY_REVISION, main.CORPUS_REVISION, "EU")
     assert main.cache.get_answer("EU", key) is None
+
+def fake_db(monkeypatch, doc_id, category="campaign"):
+    """Database mode with a fake database: one readable document whose version we can change."""
+    state = {doc_id: 1}
+    monkeypatch.setenv("USE_DB", "1")
+
+    def search(question, role, regions, **kwargs):
+        return [{"document_id": doc_id, "version": state[doc_id], "category": category,
+                 "content": "Some text.", "distance": 0.1}]
+
+    def current_state(ids, role, regions, **kwargs):
+        return dict(state)
+
+    monkeypatch.setattr(main.retrieval, "search", search)
+    monkeypatch.setattr(main.retrieval, "current_state", current_state)
+    return state
+
+
+def test_database_mode_uses_retrieved_sources_and_the_category_lifetime(monkeypatch):
+    doc = str(uuid.uuid4())
+    fake_db(monkeypatch, doc)
+    q = fresh("What does the campaign say")
+    first = ask("ben", q).json()
+    assert first["sources"] == [doc] and first["stored"] is True
+    assert first["ttl_seconds"] == policy.CATEGORY_TTL_SECONDS["campaign"]
+    assert ask("ben", q).json()["cached"] is True
+
+
+def test_database_mode_new_document_version_invalidates_the_cached_answer(monkeypatch):
+    doc = str(uuid.uuid4())
+    state = fake_db(monkeypatch, doc)
+    q = fresh("What does the campaign say")
+    ask("ben", q)
+    assert ask("ben", q).json()["cached"] is True
+    state[doc] = 2
+    assert ask("ben", q).json()["cached"] is False
+
+
+def test_database_mode_never_caches_hr_documents(monkeypatch):
+    fake_db(monkeypatch, str(uuid.uuid4()), category="hr_personal")
+    first = ask("anna", fresh("What are the salaries")).json()
+    assert first["stored"] is False and first["ttl_seconds"] == 0
+
+
+def test_database_mode_returns_503_when_the_database_is_down(monkeypatch):
+    monkeypatch.setenv("USE_DB", "1")
+
+    def broken(*args, **kwargs):
+        raise psycopg.OperationalError("down")
+
+    monkeypatch.setattr(main.retrieval, "search", broken)
+    assert ask("ben", fresh("What does the campaign say")).status_code == 503
