@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: document-worker
-          image: rag-worker:1.5
+          image: rag-worker:1.8
           imagePullPolicy: IfNotPresent
           resources:
             requests:

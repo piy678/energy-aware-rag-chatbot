@@ -24,6 +24,7 @@ def declare_topology(channel):
         arguments={"x-dead-letter-exchange": DEAD_LETTER_EXCHANGE},
     )
 
+
 def callback(channel, method, properties, body):
     document_id = None
     max_attempts = 3
@@ -68,6 +69,7 @@ def callback(channel, method, properties, body):
     )
 
     print("Processing completed")
+
 
 def start_consumer():
     while True:

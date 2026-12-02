@@ -19,7 +19,7 @@ def load_document(document_id):
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT content FROM documents WHERE id = %s",
+                "SELECT filename, content FROM documents WHERE id = %s",
                 (document_id,)
             )
             result = cur.fetchone()
@@ -27,7 +27,8 @@ def load_document(document_id):
             if result is None:
                 raise ValueError("Document not found")
 
-            return bytes(result[0])
+            filename, content = result
+            return filename, bytes(content)
 
 
 def save_chunks(document_id, chunks, embeddings):

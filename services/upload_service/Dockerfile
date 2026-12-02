@@ -4,7 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir fastapi uvicorn python-multipart "psycopg[binary]" pika
+COPY services/upload_service/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY services/upload_service/ .
 

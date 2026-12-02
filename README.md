@@ -90,6 +90,16 @@ All architecture decisions (ADR-001 to ADR-013) are in `architecture_v2.docx`, c
 
 Diagrams are being updated to version 2. PlantUML files render at [plantuml.com](https://www.plantuml.com/plantuml) or with a PlantUML extension in VS Code.
 
+
+## Document upload and update
+
+The upload service accepts PDF, CSV and Word (`.docx`) files up to 20 MB.
+
+- `POST /upload` (multipart form): field `file` plus optional `category` (default `general`), `scope` (`regional` or `global`, default `regional`) and `allowed_roles` (comma-separated, default empty).
+- `PUT /documents/{document_id}`: replaces the file of an existing document, increases `version` by 1, sets the status to `pending`, and the worker re-chunks the document.
+- Both endpoints require the header `X-Demo-Token`. The value must match `DEMO_UPLOAD_TOKEN` in the local `.env` (shared demo identity, not real authentication).
+- Schema changes for existing databases are in `database/migrations/`. `database/init.sql` only runs on an empty Postgres volume.
+
 ## Status
 
 Design phase. The architecture decisions are proposals until the team accepts them. The marketing scenario is the reference case for demos and evaluation.

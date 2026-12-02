@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: upload-service
-          image: rag-upload:1.4
+          image: rag-upload:1.11
           imagePullPolicy: IfNotPresent
           resources:
             requests:
@@ -46,10 +46,13 @@ apiVersion: v1
 kind: Service
 metadata:
   name: upload-service
+  labels:
+    app: upload-service
 spec:
   selector:
     app: upload-service
   ports:
-    - port: 8000
+    - name: http
+      port: 8000
       targetPort: 8000
   type: ClusterIP

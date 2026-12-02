@@ -1,13 +1,13 @@
 from database import load_document, save_chunks
-from pdf_parser import extract_text
+from file_parser import extract_text
 from chunking import split_text
 from embeddings import generate_embeddings
 
 
 def process_document(document_id):
-    content = load_document(document_id)
+    filename, content = load_document(document_id)
 
-    text = extract_text(content)
+    text = extract_text(filename, content)
 
     chunks = split_text(text)
 
