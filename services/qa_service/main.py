@@ -232,6 +232,7 @@ def ask(request: Question, x_demo_user: str = Header(...)):
                 "cached": True,
                 "region": region,
                 "tier": entry.get("tier"),
+                "co2_saved_grams": saved,
             }
         result = "invalid" if entry else "miss"
         metrics.CACHE_REQUESTS.labels(result=result, region=region).inc()
@@ -289,4 +290,5 @@ def ask(request: Question, x_demo_user: str = Header(...)):
         "ttl_seconds": ttl,
         "region": region,
         "tier": tier,
+        "co2_grams": spent,
     }

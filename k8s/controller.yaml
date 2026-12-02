@@ -83,7 +83,7 @@ spec:
             - {name: PERMITTED_REGIONS, value: "eu-a,eu-b"}   # us-a is prohibited (data residency)
             - {name: CARBON_SIGNAL_FILE, value: /signal/carbon_signal.json}
             - {name: INTERVAL_SECONDS, value: "20"}
-            - {name: COOLDOWN_SECONDS, value: "90"}
+            - {name: COOLDOWN_SECONDS, value: "240"}
             - {name: ROLLOUT_TIMEOUT_SECONDS, value: "90"}
           ports:
             - containerPort: 9100
