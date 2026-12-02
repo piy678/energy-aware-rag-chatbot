@@ -287,8 +287,8 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Status:** Accepted (revised). The "single fixed region" proposal is replaced, following the implementation guide.
 - **Context:** The team scenario has an EU and a US deployment. Documents have a home region and must not leave it. The QA Service itself is stateless and can run in any permitted place. Electricity carbon intensity differs between places and over time.
 - **Options:** (a) One fixed region. (b) Two fixed regional deployments. (c) Move the stateless QA service between permitted regions or nodes when another place is cleaner, with the law check first.
-- **Decision:** Option (c). A control loop (`services/carbon_controller`) reads the carbon signal every 60 s and calls `choose_target`: (1) if the current placement is not permitted, move to the cleanest permitted one (law first); (2) if there is no usable signal (missing, broken, or older than 300 s), keep the placement; (3) otherwise move only if the gain is at least 50 gCO2e/kWh and the last move was more than 300 s ago. Both numbers are assumptions. Data does not move: each region has its own Redis (EU on port 6379, US on 6380), and documents are filtered by region in SQL. The controller applies a move by patching the Deployment's `nodeSelector` (label `demo-region`).
-- **Consequences:** Cleaner placement without moving data. Cache entries are never shared between regions because the region is part of the cache key. Implementation status: decision logic, signal reader and control loop are implemented and tested; the Kubernetes patch with readiness check and rollback is a TO DO (future work).
+- **Decision:** Option (c). A control loop (`services/carbon_controller`) reads the carbon signal every 60 s and calls `choose_target`: (1) if the current placement is not permitted, move to the cleanest permitted one (law first); (2) if there is no usable signal (missing, broken, or older than 300 s), keep the placement; (3) otherwise move only if the gain is at least 50 gCO2e/kWh and the last move was more than 300 s ago (the demo manifest uses 240 s). Both numbers are assumptions. Data does not move: each region has its own Redis (EU on port 6379, US on 6380), and documents are filtered by region in SQL. The controller applies a move by patching the Deployment's `nodeSelector` (label `demo-region`).
+- **Consequences:** Cleaner placement without moving data. Cache entries are never shared between regions because the region is part of the cache key. Implementation status: implemented, tested and shown on a two-node Minikube cluster. The controller moved the `rag-qa` Deployment from node `minikube` (`eu-a`) to `minikube-m02` (`eu-b`), waited until the new pod was Ready on the labelled node, and only then removed the old pod. When the target node could not start the pod (node cordoned), the move timed out after 90 s and the controller rolled back to the previous placement and verified it. A failed move also starts the cooldown; a cooldown equal to the rollout timeout caused repeated retries, so the demo cooldown is 240 s. The controller exposes `rag_carbon_intensity{region}` and `rag_workload_relocations_total{outcome}` on port 9100. The QA pod in the cluster runs in demo mode (`USE_DB=0`) until Postgres, upload service and worker run in Kubernetes.
 - **Limitations:** On one laptop the "regions" are Minikube node labels (for example `eu-a`, `eu-b`, `us-a`), so data residency is demonstrated logically, not physically. The signal is simulated and is an average intensity, not the marginal intensity of the extra load. The controller's rule for a missing signal (keep the placement) differs on purpose from the QA Service's rule (standard tier, ADR-010): moving a workload on unknown data is riskier than answering with the standard model.
 - **Sustainability trade-off:** Running where electricity is cleaner reduces emissions per answer; a move costs a restart, so the cooldown and the minimum gain prevent unnecessary moves.
 
@@ -300,7 +300,8 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Consequences:** Answers generated on a dirty grid may be of lower quality. This still has to be measured (light versus standard tier on the same questions). A cached answer keeps the tier it was generated with.
 - **Estimate of emissions (SCI):** per answer, ((E x I) + M) per R, with E from the tier (placeholder values, to be replaced by measurements), I the regional intensity at request time, and M the embodied emissions share. Metrics: `cache_requests_total{result,region}`, `llm_calls_total{tier}`, `estimated_co2_grams_total{tier}`, `co2_saved_grams_total` (a cache hit counts as one avoided standard-tier call), `answer_latency_seconds{cached}`, `request_errors_total{status}`.
 - **Sustainability trade-off:** The light tier reduces energy per answer; cache hits remove the model call altogether, which is the larger saving.
-- **TO DO:** count requests answered without a signal as a metric; show the CO2 estimate in the response.
+- **Implemented:** every response carries the CO2 estimate (`co2_grams` for a generated answer, `co2_saved_grams` for a cache hit); the Ask page shows it.
+- **TO DO:** count requests answered without a signal as a metric.
 
 ### ADR-011: Content-based cache rules
 - **Status:** Accepted.
@@ -535,31 +536,31 @@ Dashboard coverage:
 - Carbon intensity, data freshness, estimated energy, and estimated CO₂
 - Document processing status and failed indexing jobs
 
-## Team work allocation (proposed, to confirm)
+## Team work allocation (confirmed)
 
 | Team member | Main responsibility |
 |---|---|
-| Chantal Peter | Upload Service, Document Worker, Access & Policy, data model |
-| Pinar Yalcin | QA Service, cache, carbon policy, monitoring |
+| Chantal Peter | QA Service and RAG pipeline, LLM integration, Redis caching and cache validation, access control and data residency, carbon-aware workload adaptation including the Kubernetes move |
+| Pinar Yalcin | Prometheus and Grafana in Kubernetes, README and setup, upload service, document worker, database and queue, Kubernetes base manifests, CI/CD |
 
-Both contribute to diagrams, ADRs, and integration testing.
+Both: identity and policy contract, frontend, monitoring, integration tests, ADRs, presentation.
 
 ## Open decisions for the team
 
 | Decision | Current position | What is needed |
 |---|---|---|
-| One region or two (US/EU) | ADR-009 assumes one region; team definition describes two | Team decision, then update ADR-009 and the scenario |
-| Verify Permitted Regions | Used in UC1 and UC3, not a component | Define it or remove it from UC1, UC3 and the flows |
-| High/low carbon threshold | Not set | Value from the simulated signal range |
-| Cache hit rate target | Not set | First measurement, then a target |
+| One region or two (US/EU) | Decided: two regions with a separate Redis each; the QA service is placed on permitted nodes (ADR-009) | Nothing |
+| Verify Permitted Regions | Implemented in the QA Service: no permitted region means no cache access | Nothing |
+| High/low carbon threshold | Set to 300 gCO2e/kWh as an assumption (ADR-010) | Justify with a light versus standard quality comparison |
+| Cache hit rate target | First measurement in the evaluation document (21 requests) | Longer run with realistic repetition, then a target |
 | Availability scope | 99 % proposed | Measurement period and what counts |
-| Backend language and framework | Not selected | Team decision |
-| Frontend framework | Not selected | Team decision |
-| Hosted model and spending cap | Not set | Model choice and a budget limit |
-| Carbon intensity source and zone | Electricity Maps is a candidate; zone depends on region | Source, zone, and access confirmed |
-| Cache key normalisation | Normalised question proposed | Define the rules and test them |
-| Data retention | Cached answers and metrics | Retention period for each |
-| Deployment runner and cluster access | Unresolved | Choose a runner that can reach the demo cluster |
+| Backend language and framework | Decided: Python with FastAPI | Nothing |
+| Frontend framework | Decided: Streamlit | Nothing |
+| Hosted model and spending cap | Not needed: local models through Ollama (ADR-007) | Nothing |
+| Carbon intensity source and zone | Simulated signal file, as the project definition allows | A real source is future work |
+| Cache key normalisation | Implemented (question, scope fingerprint, policy and corpus revision, region); exact repeats only | Semantic caching is future work |
+| Data retention | Per-category TTL; HR and unreleased content are never stored | Retention of metrics (Prometheus) |
+| Deployment runner and cluster access | Self-hosted runner in Pinar's CD workflow | Check after the repository transfer |
 | Accept ADR-005 | Recommended | Team agreement |
 | Accept Proposed ADRs | Most ADRs are Proposed | Team agreement, then change status to Accepted |
 
