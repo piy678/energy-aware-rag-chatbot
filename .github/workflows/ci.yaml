@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 on:
   push:
@@ -47,7 +47,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r services/qa_service/requirements.txt pytest
       - name: Run tests
-        run: python -m pytest -q
+        run: python -m pytest -q tests
 
   build-images:
     runs-on: ubuntu-latest
