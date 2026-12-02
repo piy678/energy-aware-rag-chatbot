@@ -1,0 +1,4 @@
+.git
+.venv
+**/__pycache__
+services/document_worker/try_pipeline.py

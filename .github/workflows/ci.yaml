@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile check
+        run: python -m compileall -q services
+
+  build-images:
+    runs-on: ubuntu-latest
+    needs: check-python
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build upload service image
+        run: docker build -f services/upload_service/Dockerfile -t rag-upload:ci .
+      - name: Build document worker image
+        run: docker build -f services/document_worker/Dockerfile -t rag-worker:ci .

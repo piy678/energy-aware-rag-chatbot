@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: document-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: document-worker
+  template:
+    metadata:
+      labels:
+        app: document-worker
+    spec:
+      containers:
+        - name: document-worker
+          image: rag-worker:1.8
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          env:
+            - name: DB_HOST
+              value: postgres
+            - name: RABBITMQ_HOST
+              value: rabbitmq
+          envFrom:
+            - secretRef:
+                name: rag-secrets
