@@ -10,6 +10,11 @@ REGION_PORTS = {
     "EU": int(os.getenv("REDIS_EU_PORT", "6379")),
     "US": int(os.getenv("REDIS_US_PORT", "6380")),
 }
+# In Kubernetes the two caches are two services (redis-eu, redis-us); locally one host, two ports.
+REGION_HOSTS = {
+    "EU": os.getenv("REDIS_EU_HOST", os.getenv("REDIS_HOST", "localhost")),
+    "US": os.getenv("REDIS_US_HOST", os.getenv("REDIS_HOST", "localhost")),
+}
 _clients = {}
 
 
@@ -18,7 +23,7 @@ def get_client(region):
         raise ValueError(f"No cache configured for region {region}")
     if region not in _clients:
         _clients[region] = redis.Redis(
-            host=os.getenv("REDIS_HOST", "localhost"),
+            host=REGION_HOSTS[region],
             port=REGION_PORTS[region],
             decode_responses=True,
         )

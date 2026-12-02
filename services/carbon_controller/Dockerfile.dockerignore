@@ -1,0 +1,12 @@
+.git
+.venv
+**/__pycache__
+.env
+demo_data
+frontend
+database
+Architecture
+evaluation_results.csv
+evaluation_summary.md
+carbon_signal.json
+test.pdf

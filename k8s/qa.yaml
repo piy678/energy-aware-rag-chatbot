@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-qa
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: rag-qa}
+  template:
+    metadata:
+      labels: {app: rag-qa}
+    spec:
+      nodeSelector:
+        demo-region: eu-a   # the controller changes this value; nobody moves the pod by hand
+      containers:
+        - name: qa
+          image: rag-qa:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8001
+          env:
+            - name: USE_DB
+              value: "1"
+            - name: DB_HOST
+              value: postgres
+            - name: REDIS_EU_HOST
+              value: redis-eu
+            - name: REDIS_US_HOST
+              value: redis-us
+            - name: REDIS_EU_PORT
+              value: "6379"
+            - name: REDIS_US_PORT
+              value: "6379"
+            - name: CARBON_SIGNAL_FILE
+              value: /signal/carbon_signal.json
+          envFrom:
+            - secretRef:
+                name: rag-secrets
+          readinessProbe:
+            httpGet: {path: /health, port: 8001}
+            initialDelaySeconds: 15
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: 1000m, memory: 1536Mi}
+          volumeMounts:
+            - {name: signal, mountPath: /signal}
+        - name: signal-writer
+          image: python:3.12-slim
+          command: ["python", "-u", "/config/writer.py"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 50m, memory: 64Mi}
+          volumeMounts:
+            - {name: signal, mountPath: /signal}
+            - {name: config, mountPath: /config}
+      volumes:
+        - name: signal
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: carbon-signal
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-qa
+spec:
+  selector: {app: rag-qa}
+  ports:
+    - port: 8001
+      targetPort: 8001

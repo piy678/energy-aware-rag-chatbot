@@ -71,3 +71,16 @@ def test_failed_move_keeps_placement(tmp_path):
     c = Controller(p, BOTH, "EU", apply_move=lambda t: False, clock=lambda: 1000.0)
     assert c.step().action == "stay"
     assert c.current == "EU"
+
+def test_failed_move_starts_the_cooldown(tmp_path):
+    p = tmp_path / "s.json"
+    clock = {"t": 1000.0}
+    calls = []
+    c = Controller(p, BOTH, "EU", apply_move=lambda t: calls.append(t) and False,
+                   clock=lambda: clock["t"])
+    write(p, 1000, 400, 100)
+    c.step()
+    clock["t"] = 1060
+    write(p, 1060, 400, 100)
+    c.step()  # still cooling down, so no second attempt
+    assert calls == ["US"]

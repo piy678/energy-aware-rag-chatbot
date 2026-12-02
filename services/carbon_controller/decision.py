@@ -1,7 +1,8 @@
+import os
 from dataclasses import dataclass
 
 MIN_IMPROVEMENT = 50        # gCO2e/kWh the target must be better by (guide: 50)
-COOLDOWN_SECONDS = 300      # no second move right after a move
+COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "300"))  # no second move right after a move
 
 
 @dataclass
