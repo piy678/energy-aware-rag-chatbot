@@ -1,0 +1,29 @@
+# Simulated carbon signal (the course requires a simulated signal).
+# values.json = gCO2e/kWh per region. EU/US are used by the QA service for the model tier,
+# eu-a/eu-b/us-a are the node regions the controller chooses between.
+# Change it during the demo with scripts/set_signal.ps1 (never move the pod by hand).
+# writer.py runs as a sidecar and writes a fresh timestamp every 10 s, so the signal is never stale.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: carbon-signal
+data:
+  values.json: '{"EU": 180, "US": 420, "eu-a": 200, "eu-b": 200, "us-a": 50}'
+  writer.py: |
+    import json
+    import os
+    import time
+
+    SOURCE = os.getenv("VALUES_FILE", "/config/values.json")
+    TARGET = os.getenv("SIGNAL_FILE", "/signal/carbon_signal.json")
+
+    while True:
+        try:
+            with open(SOURCE, encoding="utf-8") as handle:
+                regions = json.load(handle)
+            with open(TARGET + ".tmp", "w", encoding="utf-8") as handle:
+                json.dump({"timestamp": time.time(), "regions": regions}, handle)
+            os.replace(TARGET + ".tmp", TARGET)
+        except Exception as error:
+            print("signal writer:", error, flush=True)
+        time.sleep(10)

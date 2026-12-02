@@ -1,0 +1,62 @@
+# One Redis per region (logical separation: two separate instances, no shared entries).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-eu
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis-eu}
+  template:
+    metadata:
+      labels: {app: redis-eu}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-eu
+spec:
+  selector: {app: redis-eu}
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-us
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis-us}
+  template:
+    metadata:
+      labels: {app: redis-us}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-us
+spec:
+  selector: {app: redis-us}
+  ports:
+    - port: 6379
+      targetPort: 6379

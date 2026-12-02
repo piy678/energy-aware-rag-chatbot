@@ -1,0 +1,109 @@
+# Carbon controller: reads the signal, patches the nodeSelector of the rag-qa Deployment,
+# waits for the rollout, verifies the placement and rolls back on failure.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: carbon-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: carbon-controller
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["rag-qa"]          # only this one Deployment
+    verbs: ["get", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: carbon-controller
+subjects:
+  - kind: ServiceAccount
+    name: carbon-controller
+roleRef:
+  kind: Role
+  name: carbon-controller
+  apiGroup: rbac.authorization.k8s.io
+---
+# Nodes are cluster-wide objects: read-only access, to verify where the pods run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: carbon-controller-nodes
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: carbon-controller-nodes
+subjects:
+  - kind: ServiceAccount
+    name: carbon-controller
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: carbon-controller-nodes
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: carbon-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: carbon-controller}
+  template:
+    metadata:
+      labels: {app: carbon-controller}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      serviceAccountName: carbon-controller
+      containers:
+        - name: controller
+          image: rag-controller:1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: NAMESPACE, value: default}
+            - {name: TARGET_DEPLOYMENT, value: rag-qa}
+            - {name: TARGET_SELECTOR, value: app=rag-qa}
+            - {name: PERMITTED_REGIONS, value: "eu-a,eu-b"}   # us-a is prohibited (data residency)
+            - {name: CARBON_SIGNAL_FILE, value: /signal/carbon_signal.json}
+            - {name: INTERVAL_SECONDS, value: "20"}
+            - {name: COOLDOWN_SECONDS, value: "240"}
+            - {name: ROLLOUT_TIMEOUT_SECONDS, value: "90"}
+          ports:
+            - containerPort: 9100
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 192Mi}
+          volumeMounts:
+            - {name: signal, mountPath: /signal}
+        - name: signal-writer
+          image: python:3.12-slim
+          command: ["python", "-u", "/config/writer.py"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 50m, memory: 64Mi}
+          volumeMounts:
+            - {name: signal, mountPath: /signal}
+            - {name: config, mountPath: /config}
+      volumes:
+        - name: signal
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: carbon-signal

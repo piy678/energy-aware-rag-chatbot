@@ -207,13 +207,13 @@ A cache hit is valid only when the permission check passes and the freshness che
 | 002 | Asynchronous document processing through a message queue | Proposed |
 | 003 | Redis as the answer cache with a time-to-live | Proposed |
 | 004 | Permission check before the cache is read | Proposed |
-| 005 | Location of the permission check | Proposed (recommended) |
-| 006 | Cache freshness handled by a Time Service | Proposed |
-| 007 | Hosted language-model and embedding APIs | Proposed |
+| 005 | Location of the permission check | Accepted (prototype: shared policy module) |
+| 006 | Cache freshness: check on every hit, Redis TTL for expiry | Accepted (Time Service dropped) |
+| 007 | Local language and embedding models | Accepted (revised, replaces hosted APIs) |
 | 008 | Docker containers orchestrated by Kubernetes | Accepted (course) |
-| 009 | Single low-carbon cloud region | Open |
-| 010 | Carbon-aware workload adaptation (UC3) | Proposed |
-| 011 | Content-based cache rules | Proposed |
+| 009 | Placement of the stateless QA service across permitted regions | Accepted (revised) |
+| 010 | Carbon-aware workload adaptation (UC3) | Accepted (threshold is an assumption) |
+| 011 | Content-based cache rules | Accepted |
 | 012 | Monitoring and carbon measurement | Accepted (tools), method Proposed |
 | 013 | Delivery pipeline with GitHub Actions | Proposed |
 
@@ -251,28 +251,29 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Sustainability trade-off:** The check is a small lookup compared with a model call, so its energy cost is negligible.
 
 ### ADR-005: Location of the permission check
-- **Status:** Proposed (recommended; team to accept)
-- **Context:** Permission rules are a policy concern shared by the QA Service and the Upload Service. Keeping them in the document store couples policy to data.
-- **Options:** (a) Database lookup inside the QA Service: simple, no extra service. (b) Separate Access & Policy Service called by the QA Service and the Upload Service.
-- **Decision:** Option (b). The Access & Policy Service owns role and permission rules. The upload sequence already uses it.
-- **Consequences:** One place for security rules; easier to audit. Adds a service to deploy and an extra network call per request.
-- **Sustainability trade-off:** The extra call adds latency and a small energy cost per request. This is the price of a single, auditable control point.
+- **Status:** Accepted (prototype). Changes the earlier recommendation of a separate service.
+- **Context:** Permission rules are needed by the QA Service and the Upload Service. The implementation guide allows a shared policy module for a small prototype.
+- **Options:** (a) Shared policy module plus permission data in the document database. (b) Separate Access & Policy Service called over the network.
+- **Decision:** Option (a). Each document row carries `category`, `scope` (`regional` or `global`), `region` and `allowed_roles`. The QA Service enforces them inside the retrieval SQL (`status = 'ready'`, role in `allowed_roles`, `scope = 'global'` or region permitted), so a document the user may not read never leaves the database. Users and roles come from `shared/policy.py`; the `x-demo-user` header is a labelled demo identity, not real authentication.
+- **Consequences:** No extra service and no extra network call per request. The rules live in code, so a role change needs a redeploy, and the role and category names are repeated in the Upload Service (`CATEGORIES`, `ROLES`); they must be kept in sync. `POLICY_REVISION` is part of the cache key, so a policy change makes old cache entries unreachable.
+- **Sustainability trade-off:** One in-process check and one SQL filter per request cost far less energy than a model call or an extra service.
+- **Limitation:** The Upload Service has no identity check yet (its image contains only its own folder, so it cannot import the shared module). TO DO: shared demo identity for `/upload`.
 
-### ADR-006: Cache freshness handled by a Time Service
-- **Status:** Proposed
-- **Context:** Cached answers become invalid when the TTL expires or a source document changes. Something must find and remove them.
-- **Options:** (a) Redis TTL only: handles expiry, not document changes. (b) Scheduled Time Service that removes expired and changed entries.
-- **Decision:** Option (b). The Time Service runs on a schedule, finds expired entries and changed documents, and removes the affected answers from Redis. The request path does not scan entries; it verifies the document version and permission for the entry it found.
-- **Consequences:** Stale answers are removed without checking every entry on each request. The Time Service depends on the database and Redis, so its schedule and error handling need care.
-- **Sustainability trade-off:** Batch invalidation runs in small scheduled jobs rather than on every request.
+### ADR-006: Cache freshness: check on every hit, Redis TTL for expiry
+- **Status:** Accepted. The Time Service from the original proposal is not built.
+- **Context:** A cached answer becomes invalid when its TTL ends, a source document changes, or the user's permission changes.
+- **Options:** (a) Redis TTL only. (b) Scheduled Time Service that removes changed entries. (c) Redis TTL plus a synchronous check of version and permission on every hit.
+- **Decision:** Option (c). Every cache entry stores the document versions it was built from. On every hit the QA Service asks the database for the current state of those documents (`current_state`): all must still be `ready`, readable for the user, and at the stored version, otherwise the entry counts as invalid and the answer is generated again. After generation, the same check runs again; if a document changed meanwhile, the request ends with HTTP 409 and nothing is stored. If the database cannot be reached, a cached answer is never served unverified. Expiry is done by the Redis TTL.
+- **Consequences:** Stale or no-longer-permitted answers are never returned, independent of any cleanup schedule. Invalid entries stay in Redis until their TTL ends (small memory cost). One small database lookup per hit. A new document that would improve an old answer does not invalidate it before the TTL ends, because `CORPUS_REVISION` is a fixed value in this version.
+- **Sustainability trade-off:** One indexed lookup per hit is far cheaper than the avoided model call; no background job runs.
 
-### ADR-007: Hosted language-model and embedding APIs
-- **Status:** Proposed
-- **Context:** The project does not train models; it uses existing hosted services.
-- **Options:** (a) Self-hosted models: control over energy, but large infrastructure cost and training effort. (b) Hosted APIs.
-- **Decision:** Option (b). Use a hosted language-model API for answers and a hosted embedding model for search. Only the QA Service and the Document Worker call them.
-- **Consequences:** No training or hosting. Data sent to providers must be checked against data-protection rules and retention terms. Energy depends on the provider and can only be estimated.
-- **Sustainability trade-off:** Provider energy cannot be measured inside our containers. It is reported as an estimate with the method and source stated (section 11).
+### ADR-007: Local language and embedding models
+- **Status:** Accepted (revised). Replaces the hosted-API proposal.
+- **Context:** The prototype runs on laptops. Hosted APIs would need keys and data-protection checks, and their energy cannot be measured. The guide allows local models if an ADR says so.
+- **Options:** (a) Hosted APIs. (b) Local models: embeddings with `all-MiniLM-L6-v2` (384 dimensions, used by the Document Worker and the QA Service) and answer generation through Ollama.
+- **Decision:** Option (b). Two tiers (ADR-010): standard `llama3.2:3b` and light `llama3.2:1b`, set through `MODEL_STANDARD` and `MODEL_LIGHT` (the code defaults are placeholder names). Document text is passed to the model as untrusted data inside `<passages>` tags, and the system prompt tells the model not to follow instructions found there. If the model is unreachable, the service answers HTTP 502 and stores nothing.
+- **Consequences:** No data leaves the machine and local compute can be measured (CodeCarbon, Kepler). Answer quality is lower than a hosted model, and speed depends on the laptop (about 2.6 s per generated answer on the test laptop). Generation is off by default (`USE_OLLAMA=1` switches it on), so tests and demos run without a model.
+- **Sustainability trade-off:** Small models use less energy per answer. The per-answer energy values in the metrics (`ENERGY_WH`: 2.0 Wh standard, 0.7 Wh light) are assumptions and still have to be replaced with measured values.
 
 ### ADR-008: Docker containers orchestrated by Kubernetes
 - **Status:** Accepted (course requirement)
@@ -282,31 +283,33 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Consequences:** Services scale independently, so only needed capacity runs. Kubernetes adds operational complexity that a small team must maintain.
 - **Sustainability trade-off:** Scaling replicas down when load is low reduces idle energy use.
 
-### ADR-009: Single low-carbon cloud region
-- **Status:** Open (region not selected; number of regions to be decided)
-- **Context:** Computing energy causes emissions; the region determines the carbon intensity of its electricity. Data residency rules apply to each document. The team definition describes a business scenario with two regions (US and EU), each with its own deployment, while this ADR assumes one region.
-- **Options:** (a) One fixed low-carbon region. (b) Two regional deployments, one per data-residency zone, each fixed. (c) Switch region per request based on carbon intensity: conflicts with data residency and is not used.
-- **Decision (pending):** Option (a) or (b). Documents stay in their home region; requests are not moved between regions at run time.
-- **Consequences:** Affects emissions estimates, user latency, and data residency. Carbon-aware behaviour is kept inside each region (ADR-010).
-- **Sustainability trade-off:** Region choice sets the baseline emission factor. Open items: candidate regions, carbon-intensity source, selected region(s), selection date.
+### ADR-009: Placement of the stateless QA service across permitted regions
+- **Status:** Accepted (revised). The "single fixed region" proposal is replaced, following the implementation guide.
+- **Context:** The team scenario has an EU and a US deployment. Documents have a home region and must not leave it. The QA Service itself is stateless and can run in any permitted place. Electricity carbon intensity differs between places and over time.
+- **Options:** (a) One fixed region. (b) Two fixed regional deployments. (c) Move the stateless QA service between permitted regions or nodes when another place is cleaner, with the law check first.
+- **Decision:** Option (c). A control loop (`services/carbon_controller`) reads the carbon signal every 60 s and calls `choose_target`: (1) if the current placement is not permitted, move to the cleanest permitted one (law first); (2) if there is no usable signal (missing, broken, or older than 300 s), keep the placement; (3) otherwise move only if the gain is at least 50 gCO2e/kWh and the last move was more than 300 s ago (the demo manifest uses 240 s). Both numbers are assumptions. Data does not move: each region has its own Redis (EU on port 6379, US on 6380), and documents are filtered by region in SQL. The controller applies a move by patching the Deployment's `nodeSelector` (label `demo-region`).
+- **Consequences:** Cleaner placement without moving data. Cache entries are never shared between regions because the region is part of the cache key. Implementation status: implemented, tested and shown on a two-node Minikube cluster. The controller moved the `rag-qa` Deployment from node `minikube` (`eu-a`) to `minikube-m02` (`eu-b`), waited until the new pod was Ready on the labelled node, and only then removed the old pod. When the target node could not start the pod (node cordoned), the move timed out after 90 s and the controller rolled back to the previous placement and verified it. A failed move also starts the cooldown; a cooldown equal to the rollout timeout caused repeated retries, so the demo cooldown is 240 s. The controller exposes `rag_carbon_intensity{region}` and `rag_workload_relocations_total{outcome}` on port 9100. The QA pod in the cluster runs in demo mode (`USE_DB=0`) until Postgres, upload service and worker run in Kubernetes.
+- **Limitations:** On one laptop the "regions" are Minikube node labels (for example `eu-a`, `eu-b`, `us-a`), so data residency is demonstrated logically, not physically. The signal is simulated and is an average intensity, not the marginal intensity of the extra load. The controller's rule for a missing signal (keep the placement) differs on purpose from the QA Service's rule (standard tier, ADR-010): moving a workload on unknown data is riskier than answering with the standard model.
+- **Sustainability trade-off:** Running where electricity is cleaner reduces emissions per answer; a move costs a restart, so the cooldown and the minimum gain prevent unnecessary moves.
 
 ### ADR-010: Carbon-aware workload adaptation (UC3)
-- **Status:** Proposed
-- **Context:** Carbon intensity changes over time. UC3 must reduce the energy of each answer when the grid is dirty, without breaking the TTL rules or the fixed-region decision.
-- **Options:** (a) Extend TTL when the grid is dirty: conflicts with content TTLs (for example pricing, 24 h). (b) Change model tier and token limit: keeps TTLs fixed. (c) Delay requests until the grid is cleaner: unacceptable latency for employees.
-- **Decision:** Option (b). Low intensity: full model, standard token limit. High intensity: lightweight model, capped tokens. TTLs stay as defined in ADR-011. The QA Service reads the intensity from the Carbon Signal Provider (simulated, as the course requires).
-- **Threshold:** The high/low intensity threshold is **Open**.
-- **Unavailable signal (proposed):** If no reading is available, use the standard tier and record that the signal was unavailable.
-- **Consequences:** Each answer is generated with the chosen tier and recorded with it, so cached answers can be compared later. Quality may drop on the lightweight tier; this must be measured.
-- **Sustainability trade-off:** Lower-tier models and shorter outputs reduce energy per answer. The saving is estimated from the tier used and shown in the metrics.
+- **Status:** Accepted. The threshold is an assumption until the evaluation supports it.
+- **Context:** When the grid is dirty, each answer should use less energy, without changing the content-based TTLs (ADR-011) or the data placement rules (ADR-009).
+- **Options:** (a) Longer TTL when the grid is dirty. (b) Change model tier and token limit. (c) Delay requests.
+- **Decision:** Option (b). If the intensity of the user's region is at or above `CARBON_HIGH_INTENSITY` (default 300 gCO2e/kWh, assumption), use the light tier with 200 output tokens; otherwise the standard tier with 512 tokens. If no reading is available, use the standard tier. The tier used is stored with the cached answer and returned with every response. TTLs are never changed by the carbon signal. Shown live: at EU = 350 the answer was generated by the light tier, at EU = 180 by the standard tier.
+- **Consequences:** Answers generated on a dirty grid may be of lower quality. This still has to be measured (light versus standard tier on the same questions). A cached answer keeps the tier it was generated with.
+- **Estimate of emissions (SCI):** per answer, ((E x I) + M) per R, with E from the tier (placeholder values, to be replaced by measurements), I the regional intensity at request time, and M the embodied emissions share. Metrics: `cache_requests_total{result,region}`, `llm_calls_total{tier}`, `estimated_co2_grams_total{tier}`, `co2_saved_grams_total` (a cache hit counts as one avoided standard-tier call), `answer_latency_seconds{cached}`, `request_errors_total{status}`.
+- **Sustainability trade-off:** The light tier reduces energy per answer; cache hits remove the model call altogether, which is the larger saving.
+- **Implemented:** every response carries the CO2 estimate (`co2_grams` for a generated answer, `co2_saved_grams` for a cache hit); the Ask page shows it.
+- **TO DO:** count requests answered without a signal as a metric.
 
 ### ADR-011: Content-based cache rules
-- **Status:** Proposed
-- **Context:** The team defined different freshness needs: sales training 7 days, campaigns 48 h, pricing 24 h, HR personal data and unreleased products never cached.
-- **Options:** (a) One TTL for all content. (b) TTL per content type, with zero TTL for sensitive or volatile content.
-- **Decision:** Option (b). Sales training 7 days; campaigns 48 h; pricing 24 h; HR and unreleased content TTL 0 (not cached). The decision is made before the model is called, so sensitive content is never stored.
-- **Consequences:** Sensitive content is never cached, so privacy is kept. Those answers always cost a model call.
-- **Sustainability trade-off:** The cache is used where the saving is largest and the risk is low.
+- **Status:** Accepted.
+- **Context:** Freshness needs differ by content: sales training 7 days, company policy 7 days, campaigns 48 h, pricing 24 h; HR personal data and unreleased products are never cached.
+- **Options:** (a) One TTL for everything. (b) TTL per category, with 0 for sensitive or volatile content.
+- **Decision:** Option (b). The category of each document is stored in the database (`documents.category`). The lifetime of an answer is the shortest lifetime of the categories of the documents it is built from; if any category is 0 or unknown, the answer is never stored (`ttl_for_categories`). Questions containing time-sensitive words (for example "today", "now", "latest", "fresh") bypass the cache. A demo setting (`DEMO_TTL_SECONDS`) can only shorten a lifetime, never lengthen it and never make a 0 cacheable.
+- **Consequences:** Sensitive content is never written to Redis. Those answers always cost a model call. The word list for time-sensitive questions is a simple heuristic and misses some cases.
+- **Sustainability trade-off:** The cache is used where the saving is large and the risk is low.
 
 ### ADR-012: Monitoring and carbon measurement
 - **Status:** Accepted (course requirement for the tools); estimation method Proposed
@@ -533,31 +536,31 @@ Dashboard coverage:
 - Carbon intensity, data freshness, estimated energy, and estimated CO₂
 - Document processing status and failed indexing jobs
 
-## Team work allocation (proposed, to confirm)
+## Team work allocation (confirmed)
 
 | Team member | Main responsibility |
 |---|---|
-| Chantal Peter | Upload Service, Document Worker, Access & Policy, data model |
-| Pinar Yalcin | QA Service, cache, carbon policy, monitoring |
+| Chantal Peter | QA Service and RAG pipeline, LLM integration, Redis caching and cache validation, access control and data residency, carbon-aware workload adaptation including the Kubernetes move |
+| Pinar Yalcin | Prometheus and Grafana in Kubernetes, README and setup, upload service, document worker, database and queue, Kubernetes base manifests, CI/CD |
 
-Both contribute to diagrams, ADRs, and integration testing.
+Both: identity and policy contract, frontend, monitoring, integration tests, ADRs, presentation.
 
 ## Open decisions for the team
 
 | Decision | Current position | What is needed |
 |---|---|---|
-| One region or two (US/EU) | ADR-009 assumes one region; team definition describes two | Team decision, then update ADR-009 and the scenario |
-| Verify Permitted Regions | Used in UC1 and UC3, not a component | Define it or remove it from UC1, UC3 and the flows |
-| High/low carbon threshold | Not set | Value from the simulated signal range |
-| Cache hit rate target | Not set | First measurement, then a target |
+| One region or two (US/EU) | Decided: two regions with a separate Redis each; the QA service is placed on permitted nodes (ADR-009) | Nothing |
+| Verify Permitted Regions | Implemented in the QA Service: no permitted region means no cache access | Nothing |
+| High/low carbon threshold | Set to 300 gCO2e/kWh as an assumption (ADR-010) | Justify with a light versus standard quality comparison |
+| Cache hit rate target | First measurement in the evaluation document (21 requests) | Longer run with realistic repetition, then a target |
 | Availability scope | 99 % proposed | Measurement period and what counts |
-| Backend language and framework | Not selected | Team decision |
-| Frontend framework | Not selected | Team decision |
-| Hosted model and spending cap | Not set | Model choice and a budget limit |
-| Carbon intensity source and zone | Electricity Maps is a candidate; zone depends on region | Source, zone, and access confirmed |
-| Cache key normalisation | Normalised question proposed | Define the rules and test them |
-| Data retention | Cached answers and metrics | Retention period for each |
-| Deployment runner and cluster access | Unresolved | Choose a runner that can reach the demo cluster |
+| Backend language and framework | Decided: Python with FastAPI | Nothing |
+| Frontend framework | Decided: Streamlit | Nothing |
+| Hosted model and spending cap | Not needed: local models through Ollama (ADR-007) | Nothing |
+| Carbon intensity source and zone | Simulated signal file, as the project definition allows | A real source is future work |
+| Cache key normalisation | Implemented (question, scope fingerprint, policy and corpus revision, region); exact repeats only | Semantic caching is future work |
+| Data retention | Per-category TTL; HR and unreleased content are never stored | Retention of metrics (Prometheus) |
+| Deployment runner and cluster access | Self-hosted runner in Pinar's CD workflow | Check after the repository transfer |
 | Accept ADR-005 | Recommended | Team agreement |
 | Accept Proposed ADRs | Most ADRs are Proposed | Team agreement, then change status to Accepted |
 
