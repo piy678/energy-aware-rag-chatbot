@@ -23,7 +23,13 @@ print(f"Writing {args.file}: EU={args.eu}, US={args.us} gCO2e/kWh. Press Ctrl+C 
 while True:
     data = {"timestamp": time.time(), "regions": {"EU": args.eu, "US": args.us}}
     temporary = args.file + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as handle:
-        json.dump(data, handle)
-    os.replace(temporary, args.file)
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.replace(temporary, args.file)
+    except PermissionError:
+        # Windows: another process (the QA service or a second simulator) has the file open right now.
+        print("file busy, trying again in 1 s", flush=True)
+        time.sleep(1)
+        continue
     time.sleep(args.every)
