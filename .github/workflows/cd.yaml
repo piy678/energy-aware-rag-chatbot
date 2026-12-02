@@ -27,6 +27,8 @@ jobs:
         run: |
           minikube image build -t rag-upload:${{ github.sha }} -f services/upload_service/Dockerfile .
           minikube image build -t rag-worker:${{ github.sha }} -f services/document_worker/Dockerfile .
+          minikube image build -t rag-qa:${{ github.sha }} -f services/qa_service/Dockerfile .
+          minikube image build -t rag-controller:${{ github.sha }} -f services/carbon_controller/Dockerfile .
 
       - name: Apply manifests
         run: kubectl apply -f k8s/
@@ -35,6 +37,8 @@ jobs:
         run: |
           kubectl set image deployment/upload-service upload-service=rag-upload:${{ github.sha }}
           kubectl set image deployment/document-worker document-worker=rag-worker:${{ github.sha }}
+          kubectl set image deployment/rag-qa qa=rag-qa:${{ github.sha }}
+          kubectl set image deployment/carbon-controller controller=rag-controller:${{ github.sha }}
 
       - name: Wait for rollout
         run: |
