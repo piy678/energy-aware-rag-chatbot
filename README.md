@@ -90,15 +90,29 @@ All architecture decisions (ADR-001 to ADR-013) are in `architecture_v2.docx`, c
 
 Diagrams are being updated to version 2. PlantUML files render at [plantuml.com](https://www.plantuml.com/plantuml) or with a PlantUML extension in VS Code.
 
+### Kubernetes prerequisites
 
-## Document upload and update
+Before applying the manifests in `k8s/`, create the two resources they depend on. Both are created from local files and are not stored in Git.
 
-The upload service accepts PDF, CSV and Word (`.docx`) files up to 20 MB.
+1. **Secret `rag-secrets`** from the local `.env` file (keys `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`):
 
-- `POST /upload` (multipart form): field `file` plus optional `category` (default `general`), `scope` (`regional` or `global`, default `regional`) and `allowed_roles` (comma-separated, default empty).
-- `PUT /documents/{document_id}`: replaces the file of an existing document, increases `version` by 1, sets the status to `pending`, and the worker re-chunks the document.
-- Both endpoints require the header `X-Demo-Token`. The value must match `DEMO_UPLOAD_TOKEN` in the local `.env` (shared demo identity, not real authentication).
-- Schema changes for existing databases are in `database/migrations/`. `database/init.sql` only runs on an empty Postgres volume.
+   ```powershell
+   kubectl create secret generic rag-secrets --from-env-file=.env
+   ```
+
+2. **ConfigMap `postgres-init`** from `database/init.sql` (runs once when the Postgres volume is empty):
+
+   ```powershell
+   kubectl create configmap postgres-init --from-file=init.sql=database/init.sql
+   ```
+
+If a resource already exists, the command fails with `AlreadyExists`. Delete it first (`kubectl delete secret rag-secrets` or `kubectl delete configmap postgres-init`), or ignore the error if the existing resource is correct.
+
+Then apply the manifests:
+
+```powershell
+kubectl apply -f k8s/
+```
 
 ## Status
 
