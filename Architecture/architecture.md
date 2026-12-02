@@ -181,7 +181,48 @@ Note: the deployment region is fixed (ADR-009). The carbon signal changes the mo
 ### Component diagram
 
 ```plantuml
+@startuml
+title Energy-Aware RAG Chatbot – Component Diagram
 
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Arial
+
+actor "Employee\n(Senior Manager, Line Staff)" as EMP
+actor "Document Administrator" as ADM
+component "Carbon Intensity Provider" as CIP <<external>>
+component "Hosted LLM & Embedding Provider\n(US / EU Endpoints)" as HOST <<external>>
+
+rectangle "Energy-Aware RAG Chatbot System" {
+  component "Web Chatbot" as WEB
+  component "RAG Orchestrator" as RAG
+  component "LLM Manager" as LLM
+  component "Document Service" as DOC
+  component "Message Queue" as MQ
+  component "Monitoring Service" as MON
+  database "Documents Database" as DB
+  database "Redis Cache" as REDIS
+}
+
+EMP --> WEB
+ADM --> WEB
+
+WEB -- DOC : Upload REST API
+WEB ..> RAG : QA REST API
+
+RAG <--> REDIS
+RAG <--> DB
+DOC --> DB
+
+DOC <--> MQ
+DOC ..> HOST : Embedding API
+
+RAG --> LLM : Carbon-aware LLM API
+LLM ..> HOST : Inference API
+CIP --> LLM : Carbon Signal API
+
+RAG ..> MON : Metrics API
+@enduml
 ```
 
 ## Separate checks
@@ -343,12 +384,121 @@ A cache hit is valid only when the permission check passes and the freshness che
 ### UC1 cache lookup (permission before cache, ADR-004)
 
 ```plantuml
+@startuml
+title Cache Hit / Miss
 
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Arial
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ArrowColor #334155
+skinparam ArrowThickness 1.5
+skinparam SequenceLifeLineBorderColor #94A3B8
+skinparam ParticipantPadding 28
+skinparam sequenceMessageAlign center
+skinparam NoteBackgroundColor #FEFCE8
+skinparam NoteBorderColor #E2D9A0
+
+autonumber "<b>[0]</b>"
+
+actor "Employee\n(Senior Manager / Line Staff)" as EMP #FDF4FF
+participant "Web Frontend" as UI #F0FDFA
+participant "RAG Orchestrator" as Orch #FFF7ED
+participant "Redis Cache" as Cache #ECFEFF
+participant "Document Database" as DB #F0FDF4
+participant "Monitoring Service" as Mon #F5F3FF
+
+EMP -> UI : Submit question
+UI -> Orch : POST /ask (question, userToken)
+Orch -> Orch : Authenticate user & resolve role\n(Manager vs. Line Staff)
+
+alt#FDBA74 #FFF7ED Question needs real-time / time-sensitive info
+    Orch -> Orch : Bypass cache, hand over to UC2 (RAG)
+else #CBD5E1 #F8FAFC Cacheable query type
+    Orch -> Cache : Search identical or semantically\nsimilar question
+
+    alt#86EFAC #F0FDF4 Matching cache entry found
+        Cache --> Orch : Cached answer, sourceDocIDs,\ncachedVersion, expiry
+        Orch -> DB : Verify entry not expired,\ndoc unchanged & role permitted
+
+        alt#86EFAC #F0FDF4 Cache hit: valid, fresh & authorized
+            DB --> Orch : Authorized & up to date
+            Orch -> Mon : Log cache hit, responseTime,\nestimated CO2 saved
+            Orch --> UI : Return cached answer + sources
+            UI --> EMP : Display answer & sources
+        else #FCA5A5 #FEF2F2 Cache miss: expired, doc changed or unauthorized
+            DB --> Orch : Invalid / unauthorized
+            Orch -> Mon : Log cache miss\n(invalidated / unauthorized)
+            Orch -> Orch : Hand over to UC2\n(Dynamic Carbon-Aware RAG)
+        end
+
+    else #FCA5A5 #FEF2F2 No matching cache entry (cache miss)
+        Cache --> Orch : Cache miss
+        Orch -> Mon : Log cache miss
+        Orch -> Orch : Hand over to UC2\n(Dynamic Carbon-Aware RAG)
+    end
+end
+@enduml
 ```
 
 ### UC3 carbon-aware generation (proposed)
 
 ```plantuml
+@startuml
+title Carbon-aware RAG-Answere: Sequenzdiagramm
+
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Arial
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam ArrowColor #334155
+skinparam ArrowThickness 1.5
+skinparam SequenceLifeLineBorderColor #94A3B8
+skinparam ParticipantPadding 28
+skinparam sequenceMessageAlign center
+skinparam NoteBackgroundColor #FEFCE8
+skinparam NoteBorderColor #E2D9A0
+
+autonumber "<b>[0]</b>"
+
+participant "RAG Orchestrator" as Orch #FDF4FF
+participant "Document Database" as DB #F0FDFA
+participant "Carbon Signal Provider\n(simuliert)" as Carbon #FFF7ED
+participant "LLM Manager" as LLMMgr #ECFEFF
+participant "Hosted LLM Provider" as LLM #F0FDF4
+participant "Redis Cache" as Cache #F5F3FF
+participant "Monitoring Service" as Mon #FEF2F2
+participant "Web Frontend" as UI #FEFCE8
+
+Orch -> DB : Retrieve authorized passages (userRole)
+DB --> Orch : Authorized passages + metadata\n(zone, regional/global, category)
+
+Orch -> Orch : Legal policy (Law > Carbon):\nlock to homeZone if "regional",\nelse allow US & EU
+
+Orch -> LLMMgr : Generate RAG answer\n(question, passages, permittedRegions, category)
+LLMMgr -> Carbon : Get live carbon intensity\n(gCO2eq/kWh) for permittedRegions
+Carbon --> LLMMgr : Carbon intensity levels
+
+alt#86EFAC #F0FDF4 Low carbon intensity (green grid)
+    LLMMgr -> LLMMgr : Pick cleanest region\nFull LLM, standard tokens, 1.0x TTL
+else #FDBA74 #FFF7ED High carbon intensity (dirty grid)
+    LLMMgr -> LLMMgr : Pick cleanest region\nLightweight LLM, capped tokens, 1.5x TTL
+end
+
+LLMMgr -> LLM : Send prompt & passages\nto selected endpoint
+LLM --> LLMMgr : Generated answer + token usage
+LLMMgr --> Orch : Return answer, region,\nmodelTier, adjustedTTL
+
+alt#FCA5A5 #FEF2F2 Sensitive / volatile (HR or unreleased): TTL = 0
+    Orch -> Orch : Do not cache answer
+else #86EFAC #F0FDF4 Cacheable (training 7d, campaigns 48h, pricing 24h)
+    Orch -> Cache : Store answer + sources + baseline CO2\n(with adjustedTTL)
+    Cache --> Orch : Ack cached
+end
+
+Orch -> Mon : Record RAG metric\n(region, modelTier, responseTime, CO2 used)
+Orch --> UI : Return generated answer + sources
+@enduml
 
 ```
 
