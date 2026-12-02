@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS documents (
     status VARCHAR(20) DEFAULT 'pending',
     version INTEGER DEFAULT 1,
     region VARCHAR(50) NOT NULL,
+    category VARCHAR(30) NOT NULL DEFAULT 'company_policy',
+    scope VARCHAR(10) NOT NULL DEFAULT 'regional',
+    allowed_roles TEXT[] NOT NULL DEFAULT '{}',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -23,3 +26,4 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     embedding VECTOR(384),
     UNIQUE (document_id, chunk_index)
 );
+
