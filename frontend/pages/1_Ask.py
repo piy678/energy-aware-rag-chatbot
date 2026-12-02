@@ -5,9 +5,12 @@ import httpx
 import streamlit as st
 
 QA_URL = os.getenv("QA_URL", "http://127.0.0.1:8001")
+# The same five demo users as in shared/policy.py.
 USERS = {
     "anna": "anna (senior manager, EU)",
     "ben": "ben (line staff, EU)",
+    "emil": "emil (line staff, EU)",
+    "carl": "carl (senior manager, US)",
     "dana": "dana (line staff, US)",
 }
 ERRORS = {
@@ -17,6 +20,17 @@ ERRORS = {
     502: "The language model is not reachable. Nothing was stored.",
     503: "The database is not reachable. No answer is given without checking permissions.",
 }
+
+def lifetime(seconds):
+    """Cache lifetime in the largest sensible unit."""
+    if seconds >= 86400:
+        return f"{seconds // 86400} d"
+    if seconds >= 3600:
+        return f"{seconds // 3600} h"
+    if seconds >= 60:
+        return f"{seconds // 60} min"
+    return f"{seconds} s"
+
 
 st.set_page_config(page_title="Ask")
 st.title("Ask the company documents")
@@ -46,7 +60,7 @@ if st.button("Ask", type="primary", disabled=not question.strip()):
     columns[1].metric("Model tier", data.get("tier") or "-")
     columns[2].metric("Region", data.get("region") or "-")
     ttl = data.get("ttl_seconds")
-    label = "from cache" if data.get("cached") else (f"{ttl // 3600} h" if ttl else "not cached")
+    label = "from cache" if data.get("cached") else (lifetime(ttl) if ttl else "not cached")
     columns[3].metric("Cached for", label)
 
     if data.get("cached"):
