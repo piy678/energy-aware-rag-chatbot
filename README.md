@@ -90,6 +90,30 @@ All architecture decisions (ADR-001 to ADR-013) are in `architecture_v2.docx`, c
 
 Diagrams are being updated to version 2. PlantUML files render at [plantuml.com](https://www.plantuml.com/plantuml) or with a PlantUML extension in VS Code.
 
+### Kubernetes prerequisites
+
+Before applying the manifests in `k8s/`, create the two resources they depend on. Both are created from local files and are not stored in Git.
+
+1. **Secret `rag-secrets`** from the local `.env` file (keys `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`):
+
+   ```powershell
+   kubectl create secret generic rag-secrets --from-env-file=.env
+   ```
+
+2. **ConfigMap `postgres-init`** from `database/init.sql` (runs once when the Postgres volume is empty):
+
+   ```powershell
+   kubectl create configmap postgres-init --from-file=init.sql=database/init.sql
+   ```
+
+If a resource already exists, the command fails with `AlreadyExists`. Delete it first (`kubectl delete secret rag-secrets` or `kubectl delete configmap postgres-init`), or ignore the error if the existing resource is correct.
+
+Then apply the manifests:
+
+```powershell
+kubectl apply -f k8s/
+```
+
 ## Status
 
 Design phase. The architecture decisions are proposals until the team accepts them. The marketing scenario is the reference case for demos and evaluation.
