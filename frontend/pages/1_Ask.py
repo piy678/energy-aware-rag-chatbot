@@ -1,4 +1,4 @@
-﻿"""Ask page: question box for the QA service (demo identity, synthetic data only)."""
+"""Ask page: question box for the QA service (demo identity, synthetic data only)."""
 import os
 
 import httpx
@@ -49,6 +49,16 @@ if st.button("Ask", type="primary", disabled=not question.strip()):
     label = "from cache" if data.get("cached") else (f"{ttl // 3600} h" if ttl else "not cached")
     columns[3].metric("Cached for", label)
 
+    if data.get("cached"):
+        co2 = data.get("co2_saved_grams")
+        text = "CO2 avoided by the cache" if co2 is not None else "CO2 estimate unavailable (no carbon signal)"
+    else:
+        co2 = data.get("co2_grams")
+        text = "estimated CO2 of this answer" if co2 is not None else "CO2 estimate unavailable (no carbon signal)"
+    if co2 is not None:
+        text = f"{text}: {co2:.3f} g"
+    if data.get("sources"):
+        st.caption(text)
     if data.get("sources"):
         st.markdown("**Sources (document IDs)**")
         for source in data["sources"]:
