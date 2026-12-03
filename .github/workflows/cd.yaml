@@ -23,12 +23,16 @@ jobs:
           minikube status
           kubectl cluster-info
 
-      - name: Build images inside minikube
+      - name: Build images and load into minikube
         run: |
-          minikube image build -t rag-upload:${{ github.sha }} -f services/upload_service/Dockerfile .
-          minikube image build -t rag-worker:${{ github.sha }} -f services/document_worker/Dockerfile .
-          minikube image build -t rag-qa:${{ github.sha }} -f services/qa_service/Dockerfile .
-          minikube image build -t rag-controller:${{ github.sha }} -f services/carbon_controller/Dockerfile .
+          docker build -t rag-upload:${{ github.sha }} -f services/upload_service/Dockerfile .
+          minikube image load rag-upload:${{ github.sha }}
+          docker build -t rag-worker:${{ github.sha }} -f services/document_worker/Dockerfile .
+          minikube image load rag-worker:${{ github.sha }}
+          docker build -t rag-qa:${{ github.sha }} -f services/qa_service/Dockerfile .
+          minikube image load rag-qa:${{ github.sha }}
+          docker build -t rag-controller:${{ github.sha }} -f services/carbon_controller/Dockerfile .
+          minikube image load rag-controller:${{ github.sha }}
 
       - name: Apply manifests
         run: kubectl apply -f k8s/
