@@ -132,6 +132,21 @@ helm list -n monitoring
 
 The app and controller are scraped through ServiceMonitors in `k8s/`. They need the label `release: monitoring` so that Prometheus picks them up.
 
+## How the system works (current state)
+
+- **Carbon-aware tier:** The carbon controller reads a simulated carbon signal per region. Above 300 gCO2e/kWh the QA service uses the light model (llama3.2:1b), otherwise the standard model (llama3.2:3b).
+- **Region placement:** The carbon controller moves the `rag-qa` pod to a permitted region (eu-a, eu-b) by patching its nodeSelector. It verifies the rollout and rolls back after 90 s if the pod is not ready. There is a 240 s cooldown between moves. us-a is prohibited (ADR-009).
+- **Caching:** Answers are cached in Redis per region, with a TTL per document category. Every cache hit is checked again for permissions and document versions. After generation there is a recheck before an answer is served.
+- **CO2 estimates:** 2.0 Wh per standard answer and 0.7 Wh per light answer. On a cache hit, the avoided CO2 uses the tier a new call would use today.
+- **Modes:** `USE_DB=0` uses built-in demo passages. `USE_DB=1` reads the uploaded documents from PostgreSQL.
+- **No separate services:** There is no time service, no hosted LLM and no separate policy service.
+
+## Known gaps
+
+- New uploads do not invalidate cached answers yet. The cache key still uses a fixed corpus revision (`c1`).
+- The identity is a demo header (`x-demo-user`), not real authentication.
+- The carbon signal is simulated, so the CO2 values are estimates.
+
 ## Status
 
 Design phase. The architecture decisions are proposals until the team accepts them. The marketing scenario is the reference case for demos and evaluation.
