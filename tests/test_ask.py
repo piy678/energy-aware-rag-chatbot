@@ -1,4 +1,5 @@
 import psycopg
+import pytest
 import time
 from shared import policy
 import uuid
@@ -212,3 +213,18 @@ def test_database_mode_returns_503_when_the_database_is_down(monkeypatch):
 
     monkeypatch.setattr(main.retrieval, "search", broken)
     assert ask("ben", fresh("What does the campaign say")).status_code == 503
+
+
+def test_cache_hit_saves_co2_with_the_tier_a_new_call_would_use_today(monkeypatch):
+    q = fresh("What is the campaign plan")
+    monkeypatch.setattr(main, "current_intensity", lambda region: 450)  # dirty grid: light tier
+    assert ask("ben", q).json()["cached"] is False
+    dirty = ask("ben", q).json()
+    assert dirty["cached"] is True
+    assert dirty["co2_saved_grams"] == pytest.approx(0.7 / 1000 * 450)
+
+    monkeypatch.setattr(main, "current_intensity", lambda region: 100)  # clean grid: standard tier
+    clean = ask("ben", q).json()
+    assert clean["cached"] is True
+    assert clean["co2_saved_grams"] == pytest.approx(2.0 / 1000 * 100)
+    assert clean["tier"] == "light"  # the stored answer keeps the tier it was generated with
