@@ -114,6 +114,24 @@ Then apply the manifests:
 kubectl apply -f k8s/
 ```
 
+## Monitoring (Prometheus and Grafana)
+
+The monitoring stack runs in the `monitoring` namespace and is installed with the kube-prometheus-stack Helm chart.
+
+```
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm install monitoring prometheus-community/kube-prometheus-stack --version 94.4.0 --namespace monitoring --create-namespace
+```
+
+Check the installation with:
+
+```
+helm list -n monitoring
+```
+
+The app and controller are scraped through ServiceMonitors in `k8s/`. They need the label `release: monitoring` so that Prometheus picks them up.
+
 ## Status
 
 Design phase. The architecture decisions are proposals until the team accepts them. The marketing scenario is the reference case for demos and evaluation.
