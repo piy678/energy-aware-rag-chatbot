@@ -2,7 +2,7 @@
 
 Team: Chantal Peter, Pinar Yalcin
 Version: 2.2 (markdown), based on architecture_v2 dated 2026-11-26
-Repository: https://github.com/IMC-KRR-WS26-27/energy-aware-rag-chatbot
+Repository: https://github.com/piyy678/energy-aware-rag-chatbot
 
 Status legend: **Accepted** = agreed by the team or required by the course. **Proposed** = recommended, team must confirm. **Open** = no decision yet.
 
@@ -175,6 +175,7 @@ Targets marked *Proposed* must be measured during the demo. Targets marked *Open
 | Carbon Signal Provider (simulated) | Provides carbon intensity (gCO₂eq/kWh) for the deployment region over time | UC3 | Intensity (to QA Service) |
 | Hosted LLM API and Embedding API (external) | Generate answers and create embeddings | UC1, UC2 | Called only by QA Service and Document Worker (ADR-007) |
 | Monitoring (Prometheus, Grafana) | Collects cache hit rate, response time, estimated CO₂ saved; CodeCarbon measures container energy | Non-functional | Metrics (from QA Service, Document Worker, Upload Service) |
+| ollama | Runs the local models llama3.2:3b (standard) and llama3.2:1b (light) | rag-qa (ADR-007, ADR-010) |
 
 Note: the deployment region is fixed (ADR-009). The carbon signal changes the model tier and token limit inside that region, not the region itself (ADR-010).
 
