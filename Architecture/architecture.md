@@ -56,7 +56,7 @@ Employees ask questions about company documents they are allowed to read. Answer
 
 | ID | Use case | Actors | Relationships |
 |---|---|---|---|
-| UC1 | Answer a Question Using Authorized Company Documents | Employee (Senior Manager, Line Staff), Hosted LLM | Includes Verify Permitted Regions (**Open**, see section 12). Extended by Generate Answer Using RAG (condition: no valid and authorized cached answer). |
+| UC1 | Answer a Question Using Authorized Company Documents | Employee (Senior Manager, Line Staff), Local LLM | Includes Verify Permitted Regions (**Open**, see section 12). Extended by Generate Answer Using RAG (condition: no valid and authorized cached answer). |
 | UC2 | Process and Index Company Documents | Document Administrator | Includes Manage Document Access Permissions. Extended by Update Document (condition: document is updated). |
 | UC3 | Adapt AI Workloads to Carbon Intensity | Carbon Signal Provider (simulated) | Included by Generate Answer Using RAG (runs on every generation). |
 
@@ -169,13 +169,11 @@ Targets marked *Proposed* must be measured during the demo. Targets marked *Open
 | Document Worker | Load document, split into chunks, create embeddings, store chunks and vectors, set status | UC2 | Embed (to Embedding API); Store (to Document Database) |
 | QA Service | Authenticate user, check permission, read cache, generate RAG answer, choose model tier, write cache, record metrics | UC1, UC3 | Authorization (to Access & Policy); Cache (to Redis); Query (to Document Database); Generate (to LLM API); Carbon intensity (to Carbon Signal Provider); Metrics (to Monitoring) |
 | Access & Policy Service | Decide document access for users and administrator actions; owns role and permission rules | UC1, UC2 | Decide (from QA Service and Upload Service); Policy store (to Document Database) |
-| Time Service | On schedule, find expired cache entries and changed documents; remove affected answers | Internal (ADR-006) | Invalidate (to Redis); Query changes (to Document Database) |
-| Redis Cache | Stores answers with TTL and scoped keys; sources and document version stored with each entry | UC1 | Lookup and store (from QA Service); delete (from Time Service) |
+| Redis Cache | Stores answers with TTL and scoped keys; sources and document version stored with each entry | UC1 | Lookup and store (from QA Service) |
 | Document Database | Documents, metadata, access rules, chunks, vectors | UC1, UC2 | Read and write (from Upload Service, Document Worker, QA Service, Access & Policy) |
 | Carbon Signal Provider (simulated) | Provides carbon intensity (gCO₂eq/kWh) for the deployment region over time | UC3 | Intensity (to QA Service) |
-| Hosted LLM API and Embedding API (external) | Generate answers and create embeddings | UC1, UC2 | Called only by QA Service and Document Worker (ADR-007) |
+| Local LLM (Ollama) and embedding model | Generate answers with llama3.2:3b (standard) and llama3.2:1b (light); embeddings with all-MiniLM-L6-v2 | UC1, UC2, UC3 | Called by QA Service and Document Worker (ADR-007) |
 | Monitoring (Prometheus, Grafana) | Collects cache hit rate, response time, estimated CO₂ saved; CodeCarbon measures container energy | Non-functional | Metrics (from QA Service, Document Worker, Upload Service) |
-| ollama | Runs the local models llama3.2:3b (standard) and llama3.2:1b (light) | rag-qa (ADR-007, ADR-010) |
 
 Note: the deployment region is fixed (ADR-009). The carbon signal changes the model tier and token limit inside that region, not the region itself (ADR-010).
 
@@ -192,7 +190,7 @@ skinparam defaultFontName Arial
 actor "Employee\n(Senior Manager, Line Staff)" as EMP
 actor "Document Administrator" as ADM
 component "Carbon Intensity Provider" as CIP <<external>>
-component "Hosted LLM & Embedding Provider\n(US / EU Endpoints)" as HOST <<external>>
+component "Local LLM & Embedding Provider\n(US / EU Endpoints)" as HOST <<external>>
 
 rectangle "Energy-Aware RAG Chatbot System" {
   component "Web Chatbot" as WEB
@@ -262,10 +260,10 @@ A cache hit is valid only when the permission check passes and the freshness che
 ### ADR-001: Microservices with REST client-server frontend
 - **Status:** Proposed
 - **Context:** Document processing is bursty and slow; question answering must be fast. Their scaling needs differ.
-- **Options:** (a) Monolithic backend: simpler, but workloads compete for resources. (b) Microservices: Upload, QA, Time, Document Worker, Access & Policy.
+- **Options:** (a) Monolithic backend: simpler, but workloads compete for resources. (b) Microservices: Upload, QA, Document Worker, Access & Policy.
 - **Decision:** Option (b). The frontend talks to the backend through REST APIs.
 - **Consequences:** Services scale and deploy independently; processing failures do not block answers. More operational overhead (service discovery, inter-service authentication, monitoring).
-- **Sustainability trade-off:** Independent scaling avoids idle capacity for the slower document workload. Each extra service adds base resource use; keep the number of services to the five listed.
+- **Sustainability trade-off:** Independent scaling avoids idle capacity for the slower document workload. Each extra service adds base resource use; keep the number of services to the four listed.
 
 ### ADR-002: Asynchronous document processing through a message queue
 - **Status:** Proposed
@@ -278,9 +276,9 @@ A cache hit is valid only when the permission check passes and the freshness che
 ### ADR-003: Redis as the answer cache with a time-to-live
 - **Status:** Proposed
 - **Context:** Employees often ask similar questions about the same documents. Each repeated model call costs energy, money, and latency.
-- **Options:** (a) Key by question text only: can leak restricted or outdated answers. (b) Key by normalised question + document version + user's allowed scope, with TTL. (c) Semantic matching: deferred to a later version.
+- **Options:** (a) Key by question text only: can leak restricted or outdated answers. (b) Key by normalised question + policy revision + corpus revision (fixed c1 in this version) + user's allowed scope + region, with TTL. (c) Semantic matching: deferred to a later version.
 - **Decision:** Option (b). A hit returns the stored answer and sources without calling the model.
-- **Consequences:** Repeated questions skip the AI call. Entries are invalidated when sources change (ADR-006). Version and scope in the key prevent stale answers and cross-user leaks.
+- **Consequences:** Repeated questions skip the AI call. Entries are invalidated when sources change (ADR-006). Scope, revisions and region in the key, together with the version check from ADR-006, prevent stale answers and cross-user leaks.
 - **Sustainability trade-off:** Every hit avoids one model call, which is the main energy saving. TTLs stay at the content-type values (ADR-011), so carbon adaptation does not make answers live longer.
 
 ### ADR-004: Permission check before the cache is read
@@ -329,8 +327,8 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Status:** Accepted (revised). The "single fixed region" proposal is replaced, following the implementation guide.
 - **Context:** The team scenario has an EU and a US deployment. Documents have a home region and must not leave it. The QA Service itself is stateless and can run in any permitted place. Electricity carbon intensity differs between places and over time.
 - **Options:** (a) One fixed region. (b) Two fixed regional deployments. (c) Move the stateless QA service between permitted regions or nodes when another place is cleaner, with the law check first.
-- **Decision:** Option (c). A control loop (`services/carbon_controller`) reads the carbon signal every 60 s and calls `choose_target`: (1) if the current placement is not permitted, move to the cleanest permitted one (law first); (2) if there is no usable signal (missing, broken, or older than 300 s), keep the placement; (3) otherwise move only if the gain is at least 50 gCO2e/kWh and the last move was more than 300 s ago (the demo manifest uses 240 s). Both numbers are assumptions. Data does not move: each region has its own Redis (EU on port 6379, US on 6380), and documents are filtered by region in SQL. The controller applies a move by patching the Deployment's `nodeSelector` (label `demo-region`).
-- **Consequences:** Cleaner placement without moving data. Cache entries are never shared between regions because the region is part of the cache key. Implementation status: implemented, tested and shown on a two-node Minikube cluster. The controller moved the `rag-qa` Deployment from node `minikube` (`eu-a`) to `minikube-m02` (`eu-b`), waited until the new pod was Ready on the labelled node, and only then removed the old pod. When the target node could not start the pod (node cordoned), the move timed out after 90 s and the controller rolled back to the previous placement and verified it. A failed move also starts the cooldown; a cooldown equal to the rollout timeout caused repeated retries, so the demo cooldown is 240 s. The controller exposes `rag_carbon_intensity{region}` and `rag_workload_relocations_total{outcome}` on port 9100. The QA pod in the cluster runs in demo mode (`USE_DB=0`) until Postgres, upload service and worker run in Kubernetes.
+- **Decision:** Option (c). A control loop (`services/carbon_controller`) reads the carbon signal every 20 s in the demo manifest (60 s is the code default) and calls `choose_target`: (1) if the current placement is not permitted, move to the cleanest permitted one (law first); (2) if there is no usable signal (missing, broken, or older than 300 s), keep the placement; (3) otherwise move only if the gain is at least 50 gCO2e/kWh and the last move was more than 300 s ago (the demo manifest uses 240 s). Both numbers are assumptions. Data does not move: each region has its own Redis (EU on port 6379, US on 6380), and documents are filtered by region in SQL. The controller applies a move by patching the Deployment's `nodeSelector` (label `demo-region`).
+- **Consequences:** Cleaner placement without moving data. Cache entries are never shared between regions because the region is part of the cache key. Implementation status: implemented, tested and shown on a two-node Minikube cluster. The controller moved the `rag-qa` Deployment from node `minikube` (`eu-a`) to `minikube-m02` (`eu-b`), waited until the new pod was Ready on the labelled node, and only then removed the old pod. When the target node could not start the pod (node cordoned), the move timed out after 90 s and the controller rolled back to the previous placement and verified it. A failed move also starts the cooldown; a cooldown equal to the rollout timeout caused repeated retries, so the demo cooldown is 240 s. The controller exposes `rag_carbon_intensity{region}` and `rag_workload_relocations_total{outcome}` on port 9100. The QA pod in the cluster runs with USE_DB=1. Postgres, RabbitMQ, the upload service and the document worker run in Kubernetes.
 - **Limitations:** On one laptop the "regions" are Minikube node labels (for example `eu-a`, `eu-b`, `us-a`), so data residency is demonstrated logically, not physically. The signal is simulated and is an average intensity, not the marginal intensity of the extra load. The controller's rule for a missing signal (keep the placement) differs on purpose from the QA Service's rule (standard tier, ADR-010): moving a workload on unknown data is riskier than answering with the standard model.
 - **Sustainability trade-off:** Running where electricity is cleaner reduces emissions per answer; a move costs a restart, so the cooldown and the minimum gain prevent unnecessary moves.
 
@@ -365,8 +363,10 @@ A cache hit is valid only when the permission check passes and the freshness che
 - **Status:** Proposed
 - **Context:** Each change must be built, tested, and deployed the same way, and the team needs a reliable path to Kubernetes.
 - **Options:** (a) Manual build and deploy. (b) GitHub Actions: build images, run tests, deploy to Kubernetes. (c) Another CI tool (for example Jenkins): more setup for a small team.
-- **Decision:** Option (b). The pipeline builds images, runs tests, and deploys to the cluster on merge to main.
-- **Consequences:** Repeatable deployments; less risk of manual error. Pipeline runs use shared runner energy.
+- **Decision:** Option (b), in two workflows.
+  - CI (`.github/workflows/ci.yaml`) runs on GitHub-hosted runners on every push to `main`: a Python compile check, the tests with Redis services, and the image builds.
+  - CD (`.github/workflows/cd.yaml`) runs on a self-hosted Windows runner next to a local Minikube cluster. It runs on push to `main` and manually (`workflow_dispatch`). It builds the images, loads them into Minikube, applies `k8s/`, sets the new image tags and waits for the rollouts.
+- **Consequences:** Repeatable deployments with less risk of manual error. The demo deployment depends on the runner machine being online with Minikube and Docker running. A hosted runner cannot reach a local cluster (see the open decisions).
 - **Sustainability trade-off:** Cache dependencies and skip unchanged services to avoid unnecessary builds.
 
 ## Sequence flows
@@ -376,7 +376,7 @@ A cache hit is valid only when the permission check passes and the freshness che
 | Flow | Steps | ADRs |
 |---|---|---|
 | UC1 cache lookup | Employee submits question; QA Service authenticates; Access & Policy checks permission for candidate documents; Redis read with scoped key; on hit, Document Database verifies document version; answer returned. On miss, a failed check, or a version mismatch, go to generation. | 001, 003, 004, 005 |
-| UC1 generation with UC3 | QA Service loads authorized passages; Verify Permitted Regions (**Open**); reads carbon intensity; selects model tier and token limit; calls Hosted LLM; writes cache entry if content is cacheable; records metrics; returns answer and sources. | 007, 009, 010, 011, 012 |
+| UC1 generation with UC3 | QA Service loads authorized passages; Verify Permitted Regions (**Open**); reads carbon intensity; selects model tier and token limit; calls Local LLM; writes cache entry if content is cacheable; records metrics; returns answer and sources. | 007, 009, 010, 011, 012 |
 | UC2 upload and access | Administrator uploads document with access rules; Upload Service checks administrator permission (Access & Policy); on allowed, checks file type; on unsupported type, rejects; stores document and rules; publishes document.uploaded; returns processing status. Denied branch returns an error. | 002, 005 |
 | UC2 processing | Document Worker consumes document.uploaded; loads content; creates embeddings; stores chunks and vectors; sets status ready; acknowledges. On failure sets status not ready and records error; negative acknowledgement for retry. | 002, 007 |
 | Update Document | Administrator uploads new version; Upload Service stores it; Document Worker re-indexes; Time Service removes cache entries for the old document version. | 006 |
@@ -466,7 +466,7 @@ participant "RAG Orchestrator" as Orch #FDF4FF
 participant "Document Database" as DB #F0FDFA
 participant "Carbon Signal Provider\n(simuliert)" as Carbon #FFF7ED
 participant "LLM Manager" as LLMMgr #ECFEFF
-participant "Hosted LLM Provider" as LLM #F0FDF4
+participant "Local LLM Provider" as LLM #F0FDF4
 participant "Redis Cache" as Cache #F5F3FF
 participant "Monitoring Service" as Mon #FEF2F2
 participant "Web Frontend" as UI #FEFCE8
@@ -483,7 +483,7 @@ Carbon --> LLMMgr : Carbon intensity levels
 alt#86EFAC #F0FDF4 Low carbon intensity (green grid)
     LLMMgr -> LLMMgr : Pick cleanest region\nFull LLM, standard tokens, 1.0x TTL
 else #FDBA74 #FFF7ED High carbon intensity (dirty grid)
-    LLMMgr -> LLMMgr : Pick cleanest region\nLightweight LLM, capped tokens, 1.5x TTL
+    LLMMgr -> LLMMgr : Pick cleanest region\nLightweight LLM, capped tokens
 end
 
 LLMMgr -> LLM : Send prompt & passages\nto selected endpoint
@@ -624,7 +624,6 @@ Rules:
 ## Security and reliability rules
 
 - Check permissions on the server for every request, including cache hits (ADR-004).
-- Keep API keys for the hosted LLM and embedding services out of the browser, the repository, and logs.
 - Use bounded timeouts for LLM calls. Do not retry model calls without limits; each retry costs energy and money.
 - Save document status and access rules together, so a document is never marked ready without its rules.
 - Failed indexing does not affect answers to questions about other documents.
@@ -711,7 +710,7 @@ Both: identity and policy contract, frontend, monitoring, integration tests, ADR
 | Carbon intensity source and zone | Simulated signal file, as the project definition allows | A real source is future work |
 | Cache key normalisation | Implemented (question, scope fingerprint, policy and corpus revision, region); exact repeats only | Semantic caching is future work |
 | Data retention | Per-category TTL; HR and unreleased content are never stored | Retention of metrics (Prometheus) |
-| Deployment runner and cluster access | Self-hosted runner in Pinar's CD workflow | Check after the repository transfer |
+| Deployment runner and cluster access | Self-hosted Windows runner (CD) registered to Pinar's repository, deploying to local Minikube | Re-register the runner after the repository transfer to IMC-KRR-WS26-27; decide whether a shared cluster is needed for the demo |
 | Accept ADR-005 | Recommended | Team agreement |
 | Accept Proposed ADRs | Most ADRs are Proposed | Team agreement, then change status to Accepted |
 
