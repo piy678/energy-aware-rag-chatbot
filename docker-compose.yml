@@ -51,6 +51,7 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
       REGION: EU
+      DEMO_UPLOAD_TOKEN: ${DEMO_UPLOAD_TOKEN}
     depends_on:
       postgres:
         condition: service_healthy

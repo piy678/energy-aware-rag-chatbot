@@ -222,7 +222,7 @@ def ask(request: Question, x_demo_user: str = Header(...)):
         entry = safe_get(region, key)
         if entry and entry_is_valid(x_demo_user, entry):
             metrics.CACHE_REQUESTS.labels(result="hit", region=region).inc()
-            saved = metrics.co2_grams("standard", intensity)
+            saved = metrics.co2_grams(choose_tier(intensity), intensity)
             if saved is not None:
                 metrics.CO2_SAVED_GRAMS.inc(saved)
             observe(True)
